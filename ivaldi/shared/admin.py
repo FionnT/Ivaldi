@@ -99,5 +99,5 @@ def is_admin() -> bool:
 def run_elevated(*_args: object, **_kwargs: object) -> NoReturn:
     """Stop and ask the user to restart the launcher with elevated privileges."""
     if os.name == "nt":
-        raise SystemExit("Administrator privileges are required; rerun this command as Administrator")
-    raise SystemExit("Administrator privileges are required; rerun this command with sudo")
+        raise SystemExit("Administrator privileges are required; rerun this command as an Administrator")
+    raise SystemExit("Sudo privileges are required; rerun this command with sudo")

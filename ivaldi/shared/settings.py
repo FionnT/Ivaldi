@@ -255,4 +255,11 @@ def is_installed(settings: Settings) -> bool:
     settings = load_runtime_directories(settings)
 
     marker = settings.dirs.app / IVALDI.INSTALL_MARKER
-    return marker.is_file()
+    if not marker.is_file():
+        return False
+
+    # A different bundled wheel than the installed one means this launcher is an upgrade (or downgrade).
+    manifest = settings.dirs.dist / IVALDI.WHEEL_MANIFEST
+    if manifest.is_file():
+        return marker.read_text(encoding="utf-8").strip() == manifest.read_text(encoding="utf-8").strip()
+    return True

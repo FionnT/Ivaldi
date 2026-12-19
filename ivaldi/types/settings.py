@@ -56,7 +56,7 @@ class UV:
 
     location: str | None = None
     entrypoint: str | None = None
-    version: str = "0.12.3"
+    version: str = "latest"
     repo: str = "https://releases.astral.sh/github/uv/releases/download"
     install_args: list[str] = field(
         default_factory=lambda: [

@@ -1,12 +1,12 @@
 [project]
 name = "ivaldi"
-version = "0.8.0"
+version = "0.9.0"
 description = "Create a portable version of your Python Project"
 authors = [{ name = "Fionn Tolster (@FionnT)" }]
 license = "MIT"
 license-files = ["LICENSE", "THIRD_PARTY_NOTICES.md"]
 readme = "README.md"
-requires-python = ">3.10"
+requires-python = ">=3.11"
 dependencies = [
   "requests (>=2.34.2,<3.0.0)",
   "nuitka[all] (>=4.1.3,<5.0.0)",
@@ -33,8 +33,9 @@ relative_files = true
 
 [dependency-groups]
 dev = [
-  "ruff (>=0.16.0,<0.17.0)",
-  "pytest (>=9.0.2,<10.0.0)",
+  "ruff (>=0.17.8,<0.18.0)",
+  "pytest (>=9.2.0,<10.0.0)",
+  "ty (>=1.5.0,<2.0.0)",
   "pytest-coverage (>=0.0,<0.1)",
-  "ty (>=0.0.107,<0.0.108)",
+  "vermin (>=1.9.3,<2.0.0)",
 ]

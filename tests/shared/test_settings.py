@@ -362,6 +362,7 @@ def test_runtime_directories_and_missing_install_marker(temp_path, monkeypatch):
 def test_install_marker_is_detected(temp_path, monkeypatch):
     settings = make_settings()
     (temp_path / IVALDI.INSTALL_MARKER).touch()
+    settings.dirs.dist = temp_path / "dist"
     monkeypatch.setattr("ivaldi.shared.settings.load_runtime_directories", lambda value: set_app(value, temp_path))
     assert is_installed(settings) is True
 

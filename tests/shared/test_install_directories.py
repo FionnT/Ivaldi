@@ -50,4 +50,4 @@ def test_install_state_requires_matching_completed_wheel(temp_path, monkeypatch)
     assert is_installed(settings) is True
 
     (app / IVALDI.INSTALL_MARKER).write_text("app-1.whl", encoding="utf-8")
-    assert is_installed(settings) is True
+    assert is_installed(settings) is False
