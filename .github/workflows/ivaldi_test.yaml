@@ -13,20 +13,21 @@ jobs:
       name: testpypi
       url: https://test.pypi.org/p/ivaldi
     steps:
-      - uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           submodules: "true"
           fetch-depth: 0
           token: ${{ secrets.GITHUB_TOKEN }}
       - name: Install poetry
         run: pipx install poetry
-      - uses: actions/setup-python@83679a892e2d95755f2dac6acb0bfd1e9ac5d548
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.15.3"
           cache: "poetry" # caching pip dependencies
       - run: poetry install --only main
       - run: poetry build
       - name: Publish to TestPyPI
-        uses: pypa/gh-action-pypi-publish@release/v1
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
         with:
           repository-url: https://test.pypi.org/legacy/
+          attestations: true
