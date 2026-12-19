@@ -17,11 +17,11 @@
 | ivaldi/shared/extract.py     |       26 |        0 |    100% |           |
 | ivaldi/shared/project.py     |       58 |        0 |    100% |           |
 | ivaldi/shared/python.py      |       46 |        0 |    100% |           |
-| ivaldi/shared/settings.py    |      189 |        1 |     99% |       209 |
+| ivaldi/shared/settings.py    |      194 |        1 |     99% |       209 |
 | ivaldi/shared/uv.py          |      100 |        2 |     98% |     53-54 |
 | ivaldi/types/enums.py        |       66 |        0 |    100% |           |
 | ivaldi/types/settings.py     |       95 |        1 |     99% |         8 |
-| **TOTAL**                    | **1111** |   **12** | **99%** |           |
+| **TOTAL**                    | **1116** |   **12** | **99%** |           |
 
 
 ## Setup coverage badge
