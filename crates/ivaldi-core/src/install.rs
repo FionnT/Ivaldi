@@ -121,16 +121,20 @@ fn resolve_release_for(os: &str, arch: &str, musl: bool) -> Result<String> {
 
 fn is_musl() -> bool {
     Path::new("/etc/alpine-release").exists()
-        || std::process::Command::new("ldd")
-            .arg("--version")
-            .output()
-            .ok()
-            .map(|output| {
-                String::from_utf8_lossy(&output.stdout)
-                    .to_lowercase()
-                    .contains("musl")
-            })
-            .unwrap_or(false)
+        || ldd_reports_musl(
+            std::process::Command::new("ldd")
+                .arg("--version")
+                .output()
+                .ok(),
+        )
+}
+
+fn ldd_reports_musl(output: Option<std::process::Output>) -> bool {
+    output.is_some_and(|output| {
+        String::from_utf8_lossy(&output.stdout)
+            .to_lowercase()
+            .contains("musl")
+    })
 }
 
 fn fetch_expected_checksum(url: &str) -> Result<Option<String>> {
@@ -847,6 +851,12 @@ mod tests {
         assert!(resolve_release_for("plan9", "x86_64", false).is_err());
         let _ = resolve_release();
         let _ = is_musl();
+        assert!(!ldd_reports_musl(None));
+        assert!(ldd_reports_musl(Some(std::process::Output {
+            status: std::process::ExitStatus::default(),
+            stdout: b"musl libc".to_vec(),
+            stderr: Vec::new(),
+        })));
         Ok(())
     }
 
@@ -1460,6 +1470,8 @@ mod coverage_tests {
         upsert_managed_block(&zshrc, "# start", "# end", "# start\nnew\n# end\n")?;
         fs::write(&zshrc, "# >>> ivaldi alias: app >>>\nalias app=x\n")?;
         remove_shell_alias_in(&home, "app")?;
+        fs::write(&zshrc, "# >>> ivaldi alias: app >>>\nalias app=x")?;
+        upsert_managed_block(&zshrc, "# start", "# end", "# start\nbody\n# end\n")?;
         let _ = remove_shell_alias("app");
         let dir = root.join("dir");
         fs::create_dir_all(&dir)?;

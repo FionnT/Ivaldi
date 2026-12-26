@@ -1,17 +1,13 @@
 [project]
 name = "ivaldi"
 version = "0.9.1"
-description = "Create a portable version of your Python Project"
+description = "Create a portable native launcher for your Python project"
 authors = [{ name = "Fionn Tolster (@FionnT)" }]
 license = "MIT"
 license-files = ["LICENSE", "THIRD_PARTY_NOTICES.md"]
 readme = "README.md"
 requires-python = ">=3.11"
-dependencies = [
-  "requests (>=2.34.2,<3.0.0)",
-  "zstandard (>=0.25.0,<0.26.0)",
-  "build (>=1.5.0,<2.0.0)",
-]
+dependencies = []
 
 [project.scripts]
 ivaldi = "ivaldi:main"
@@ -25,7 +21,14 @@ build-backend = "poetry.core.masonry.api"
 
 [tool.poetry]
 packages = [{ include = "ivaldi", from = "." }]
-include = [{ path = "ivaldi/_bin/*", format = ["wheel"] }]
+include = [
+  { path = "ivaldi/_bin/*", format = ["wheel"] },
+  { path = "ivaldi/_ivaldi*", format = ["wheel"] },
+  { path = "crates/**/*", format = ["sdist"] },
+  { path = "scripts/*", format = ["sdist"] },
+  { path = "Cargo.toml", format = ["sdist"] },
+  { path = "Cargo.lock", format = ["sdist"] },
+]
 
 [tool.maturin]
 manifest-path = "crates/ivaldi-python/Cargo.toml"
@@ -41,6 +44,4 @@ dev = [
   "ruff (>=0.17.8,<0.18.0)",
   "pytest (>=9.2.0,<10.0.0)",
   "ty (>=1.5.0,<2.0.0)",
-  "pytest-coverage (>=0.0,<0.1)",
-  "vermin (>=1.9.3,<2.0.0)",
 ]

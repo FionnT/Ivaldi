@@ -7,7 +7,6 @@ import platform
 import shutil
 import subprocess
 import sys
-import sysconfig
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -33,8 +32,8 @@ def build(host_only: bool = False) -> None:
     else:
         library = target / "lib_ivaldi.so"
     if library.is_file():
-        suffix = sysconfig.get_config_var("EXT_SUFFIX") or ".so"
-        extension_destination = ROOT / "ivaldi" / f"_ivaldi{suffix}"
+        extension_name = "_ivaldi.pyd" if platform.system() == "Windows" else "_ivaldi.abi3.so"
+        extension_destination = ROOT / "ivaldi" / extension_name
         shutil.copy2(library, extension_destination)
         print(f"Copied PyO3 extension to {extension_destination}")
 

@@ -728,9 +728,11 @@ mod command_tests {
         ?;
         fs::write(
             project.join("ivaldi.toml"),
-            "mode = \"proxy\"\n[app]\nentrypoint = \"pkg:main\"\ninclude = [\"pkg/**/*\"]\n[app.build]\ninclude_wheels = true\n[uv]\nversion = \"0.12.3\"\n[python]\nversion = \"3.14.5\"\n[darwin]\nlocation = \"demo\"\nalias = \"demo\"\nadd_to_path = false\n[linux]\nlocation = \"demo\"\nalias = \"demo\"\nadd_to_path = false\n[windows]\nlocation = \"demo\"\nalias = \"demo\"\nadd_to_path = false\n",
+            "mode = \"proxy\"\n[app]\nentrypoint = \"pkg:main\"\ninclude = [\"pkg/**/*\"]\n[app.build]\ninclude_wheels = true\n[nuitka]\nicon = \"icon.png\"\n[uv]\nversion = \"0.12.3\"\n[python]\nversion = \"3.14.5\"\n[darwin]\nlocation = \"demo\"\nalias = \"demo\"\nadd_to_path = false\n[linux]\nlocation = \"demo\"\nalias = \"demo\"\nadd_to_path = false\n[windows]\nlocation = \"demo\"\nalias = \"demo\"\nadd_to_path = false\n",
         )
         ?;
+        let icon = project.join("icon.png");
+        fs::write(&icon, b"ICON")?;
         let host = location.join("_bin/ivaldi-launcher");
         fs::create_dir_all(host.parent().ok_or("missing parent")?)?;
         fs::write(&host, b"HOST")?;
@@ -745,6 +747,12 @@ mod command_tests {
         assert!(output.is_file());
         assert!(output.to_string_lossy().ends_with("demo"));
         assert!(location.join("dist/dep-1.0-py3-none-any.whl").is_file());
+        fs::write(
+            &uv,
+            "#!/bin/sh\nif [ \"$1\" = \"build\" ]; then\n  while [ $# -gt 0 ]; do if [ \"$1\" = \"--out-dir\" ]; then out=\"$2\"; fi; shift; done\n  touch \"$out/demo-1.0.0-py3-none-any.whl\"\n  exit 0\nfi\nexit 1\n",
+        )?;
+        fs::set_permissions(&uv, fs::Permissions::from_mode(0o755))?;
+        assert!(build_command_with(&location, &project, Some(&uv)).is_err());
         fs::remove_dir_all(root).ok();
         Ok(())
     }

@@ -405,8 +405,15 @@ mod tests {
             ..settings
         };
         assert_eq!(run_proxy(&settings, &[])?, 7);
+        std::fs::create_dir_all(settings.bin.join("cpython-3.14.5/bin"))?;
         let roots = candidate_base_roots(&settings, "3", "14");
         assert!(!roots.is_empty());
+        std::fs::write(
+            settings.venv.join("pyvenv.cfg"),
+            format!("home = {}\n", settings.bin.join("cpython-3.14.5").display()),
+        )?;
+        std::fs::create_dir_all(settings.bin.join("cpython-3.14.5/bin"))?;
+        let _ = candidate_base_roots(&settings, "3", "14");
         assert_eq!(
             venv_site_packages(&settings, "3", "14"),
             settings.venv.join("lib/python3.14/site-packages")

@@ -376,6 +376,10 @@ mod more_tests {
         )
         .is_err());
         assert!(parse_config("[app]\nentrypoint = \"pkg:main\"\n").is_err());
+        assert!(
+            parse_config("[app]\nentrypoint = \"pkg:main\"\n[python]\nversion = \"3.14\"\n")
+                .is_err()
+        );
         assert!(parse_config("not = [toml").is_err());
         let path =
             std::env::temp_dir().join(format!("ivaldi-config-test-{}.toml", std::process::id()));

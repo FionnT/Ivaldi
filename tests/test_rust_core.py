@@ -67,7 +67,7 @@ def test_pyo3_settings_and_toml_helpers(temp_path):
     assert _ivaldi.format_toml_value('["one", "two"]') == '["one", "two"]'
     destination = temp_path / "generated.toml"
     _ivaldi.write_ivaldi_config_json_rs('{"app":{"entrypoint":"pkg:main"}}', str(destination), "https://example.test/schema.json")
-    assert "entrypoint = \"pkg:main\"" in destination.read_text(encoding="utf-8")
+    assert 'entrypoint = "pkg:main"' in destination.read_text(encoding="utf-8")
 
 
 def test_pyo3_collect_files(temp_path):

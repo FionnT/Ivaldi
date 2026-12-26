@@ -177,6 +177,7 @@
     },
     "nuitka": {
       "type": "object",
+      "description": "Legacy launcher metadata settings handled natively by Ivaldi. Windows uses PE VERSIONINFO/icon resources; macOS and Linux embed native binary metadata/icon resources.",
       "additionalProperties": false,
       "properties": {
         "build_args": {

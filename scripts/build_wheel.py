@@ -4,10 +4,8 @@
 from __future__ import annotations
 
 import platform
-import shutil
 import subprocess
 import sys
-import sysconfig
 import zipfile
 from pathlib import Path
 
@@ -36,15 +34,14 @@ def platform_tag() -> str:
             parts = libc_version.split(".")
             major = int(parts[0]) if parts[0].isdigit() else 2
             minor = int(parts[1]) if len(parts) > 1 and parts[1].isdigit() else 17
-            if (major, minor) < (2, 17):
-                major, minor = 2, 17
+            major, minor = max((major, minor), (2, 17))
             return f"manylinux_{major}_{minor}_{arch}"
         return f"manylinux_2_17_{arch}"
     raise RuntimeError(f"Unsupported platform: {system}")
 
 
 def build() -> None:
-    subprocess.run([sys.executable, str(ROOT / "scripts/build_rust.py"), "--host-only"], cwd=ROOT, check=True)
+    subprocess.run([sys.executable, str(ROOT / "scripts/build_rust.py")], cwd=ROOT, check=True)
     subprocess.run(["poetry", "build", "-f", "wheel"], cwd=ROOT, check=True)
     tag = platform_tag()
     dist = ROOT / "dist"

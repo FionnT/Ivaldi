@@ -193,6 +193,9 @@ mod more_tests {
         assert!(files.iter().any(|file| file == "pkg/b.py"));
         assert!(!files.iter().any(|file| file == "pkg/c.txt"));
         assert!(collect_relative_paths(&root, &["[z-a]".to_string()], &[]).is_err());
+        assert!(collect_relative_paths(&root, &["pkg/[!a]*.py".to_string()], &[]).is_ok());
+        assert!(collect_relative_paths(&root, &["pkg/[\\]]*.py".to_string()], &[]).is_ok());
+        assert!(collect_relative_paths(&root, &[], &["[z-a]".to_string()]).is_err());
         assert!(glob_to_regex("a?c")?.is_match("abc"));
         let _ = collect_relative_paths(&root.join("missing"), &[], &[]);
         std::fs::remove_dir_all(root).ok();
