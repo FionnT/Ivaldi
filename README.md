@@ -16,7 +16,7 @@ The command builds the project wheel in an isolated environment, places the whee
 
 The native launcher host is built from `crates/ivaldi-launcher` with `cargo build --release` during development, or bundled as a prebuilt binary in packaged Ivaldi wheels. `IVALDI_LAUNCHER_HOST` can point at a specific host binary.
 
-The shared Rust core lives in `crates/ivaldi-core`; `crates/ivaldi-python` exposes it as the optional `ivaldi._ivaldi` PyO3 extension (built with `maturin` or `cargo build --release -p ivaldi-python` and copied to `ivaldi/_ivaldi<ext-suffix>`). When present, launcher assembly, version resolution, and core config/path queries use Rust; otherwise the Python implementation remains as a fallback. Run `python scripts/build_rust.py` to build both artifacts into the local package tree.
+The shared Rust core lives in `crates/ivaldi-core`; `crates/ivaldi-python` exposes it as the optional `ivaldi._ivaldi` PyO3 extension (built with `maturin` or `cargo build --release -p ivaldi-python` and copied to `ivaldi/_ivaldi<ext-suffix>`). When present, launcher assembly, version resolution, and core config/path queries use Rust; otherwise the Python implementation remains as a fallback. Run `python scripts/build_rust.py` to build both artifacts into the local package tree, or `python scripts/build_wheel.py` to build a platform-tagged wheel containing the native launcher host.
 
 Set the top-level `mode` setting to `proxy` (default) to spawn the managed Python interpreter, or `executor` to load the UV-managed shared `libpython` into the launcher process and execute the wrapped application in-process.
 
