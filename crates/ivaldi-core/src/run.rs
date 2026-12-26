@@ -532,7 +532,10 @@ mod coverage_tests {
             format!("home = {}\n", base.join("bin").display()),
         )?;
         std::fs::create_dir_all(base.join("lib"))?;
+        #[cfg(target_os = "macos")]
         std::fs::write(base.join("lib/libpython3.14.dylib"), "")?;
+        #[cfg(target_os = "linux")]
+        std::fs::write(base.join("lib/libpython3.14.so.1.0"), "")?;
         let (found_base, found_lib) = find_libpython(&settings, "3", "14")?;
         assert_eq!(found_base, base);
         assert!(found_lib.is_file());

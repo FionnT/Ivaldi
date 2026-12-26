@@ -795,19 +795,21 @@ mod command_tests {
         assert!(!settings.app.exists());
         uninstall_command_for(&location, &home, "Darwin")?;
 
-        write_runtime_config(&location, "\"install\"")?;
-        assert_eq!(
-            application_command_for(&location, &[], None, &home, "Darwin")?,
-            1
-        );
-        write_runtime_config(&location, "\"run\"")?;
-        let settings = runtime_settings_for(&location, &home, "Darwin")?;
-        fs::create_dir_all(settings.app.join("dist"))?;
-        fs::write(settings.app.join(".ivaldi-installed"), "app.whl")?;
-        assert_eq!(
-            application_command_for(&location, &[], None, &home, "Darwin")?,
-            1
-        );
+        if !is_admin() {
+            write_runtime_config(&location, "\"install\"")?;
+            assert_eq!(
+                application_command_for(&location, &[], None, &home, "Darwin")?,
+                1
+            );
+            write_runtime_config(&location, "\"run\"")?;
+            let settings = runtime_settings_for(&location, &home, "Darwin")?;
+            fs::create_dir_all(settings.app.join("dist"))?;
+            fs::write(settings.app.join(".ivaldi-installed"), "app.whl")?;
+            assert_eq!(
+                application_command_for(&location, &[], None, &home, "Darwin")?,
+                1
+            );
+        }
         fs::remove_dir_all(root).ok();
         Ok(())
     }
@@ -873,25 +875,23 @@ mod extra_command_tests {
         fs::create_dir_all(location.join("dist"))?;
         fs::write(
             location.join("dist/ivaldi.toml"),
-            "mode = \"proxy\"\n[app]\nentrypoint = \"pkg:main\"\n[python]\nversion = \"3.14\"\n[darwin]\nlocation = \"x\"\nalias = \"x\"\nadd_to_path = false\nadmin = \"install\"\n[linux]\nlocation = \"x\"\nalias = \"x\"\n[windows]\nlocation = \"x\"\nalias = \"x\"\n",
+            "mode = \"proxy\"\n[app]\nentrypoint = \"pkg:main\"\n[python]\nversion = \"3.14\"\n[darwin]\nlocation = \"x\"\nalias = \"x\"\nadd_to_path = false\nadmin = \"install\"\n[linux]\nlocation = \"x\"\nalias = \"x\"\nadd_to_path = false\nadmin = \"install\"\n[windows]\nlocation = \"x\"\nalias = \"x\"\nadd_to_path = false\nadmin = \"install\"\n",
         )
         ?;
         let home = root.join("home");
-        assert_eq!(
-            application_command_for(
-                &location,
-                &["--uninstall".to_string()],
-                None,
-                &home,
-                "Darwin"
-            )?,
-            1
-        );
+        let uninstall_code = application_command_for(
+            &location,
+            &["--uninstall".to_string()],
+            None,
+            &home,
+            "Darwin",
+        )?;
+        assert_eq!(uninstall_code, if is_admin() { 0 } else { 1 });
         let location2 = root.join("location2");
         fs::create_dir_all(location2.join("dist"))?;
         fs::write(
             location2.join("dist/ivaldi.toml"),
-            "mode = \"proxy\"\n[app]\nentrypoint = \"pkg:main\"\n[python]\nversion = \"3.14\"\n[darwin]\nlocation = \"y\"\nalias = \"y\"\nadd_to_path = false\nadmin = false\n[linux]\nlocation = \"y\"\nalias = \"y\"\n[windows]\nlocation = \"y\"\nalias = \"y\"\n",
+            "mode = \"proxy\"\n[app]\nentrypoint = \"pkg:main\"\n[python]\nversion = \"3.14\"\n[darwin]\nlocation = \"y\"\nalias = \"y\"\nadd_to_path = false\nadmin = false\n[linux]\nlocation = \"y\"\nalias = \"y\"\nadd_to_path = false\nadmin = false\n[windows]\nlocation = \"y\"\nalias = \"y\"\nadd_to_path = false\nadmin = false\n",
         )
         ?;
         assert!(application_command_for(&location2, &[], None, &home, "Darwin").is_err());

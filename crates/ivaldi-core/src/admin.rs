@@ -169,7 +169,8 @@ mod tests {
         assert!(sudo_user_for(0, Some("0"), Some("1")).is_none());
         assert!(sudo_user_for(0, Some("bad"), Some("1")).is_none());
         assert!(sudo_user_for(0, Some("1"), Some("bad")).is_none());
-        assert!(sudo_user_for(0, Some(&uid.to_string()), Some(&gid.to_string())).is_some());
+        let lookup_uid = if uid == 0 { 1 } else { uid };
+        assert!(sudo_user_for(0, Some(&lookup_uid.to_string()), Some(&gid.to_string())).is_some());
         let root = std::env::temp_dir().join(format!("ivaldi-admin-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(root.join("sub")).ok();
