@@ -267,21 +267,15 @@ fn extract_uv_archive(archive: &Path, destination: &Path) -> Result<()> {
         for entry in tar.entries()? {
             let mut entry = entry?;
             let path = entry.path()?.into_owned();
-            let components: Vec<_> = path.components().collect();
-            if components.len() < 2 {
-                continue;
-            }
-            let stripped: PathBuf = components[1..].iter().collect();
-            if stripped.components().count() != 1 {
-                continue;
-            }
-            let target = destination.join(&stripped);
-            let mut output = File::create(&target)?;
-            std::io::copy(&mut entry, &mut output)?;
-            #[cfg(unix)]
-            if let Ok(mode) = entry.header().mode() {
-                use std::os::unix::fs::PermissionsExt;
-                let _ = fs::set_permissions(&target, fs::Permissions::from_mode(mode));
+            if let Some(stripped) = strip_archive_root(&path) {
+                let target = destination.join(&stripped);
+                let mut output = File::create(&target)?;
+                std::io::copy(&mut entry, &mut output)?;
+                #[cfg(unix)]
+                if let Ok(mode) = entry.header().mode() {
+                    use std::os::unix::fs::PermissionsExt;
+                    let _ = fs::set_permissions(&target, fs::Permissions::from_mode(mode));
+                }
             }
         }
     } else if name.ends_with(".zip") {
@@ -290,22 +284,35 @@ fn extract_uv_archive(archive: &Path, destination: &Path) -> Result<()> {
         for index in 0..zip.len() {
             let mut entry = zip.by_index(index)?;
             let path = entry.mangled_name();
-            let components: Vec<_> = path.components().collect();
-            if components.len() < 2 {
+            if entry.is_dir() {
                 continue;
             }
-            let stripped: PathBuf = components[1..].iter().collect();
-            if stripped.components().count() != 1 || entry.is_dir() {
-                continue;
+            if let Some(stripped) = strip_archive_root(&path) {
+                let target = destination.join(&stripped);
+                let mut output = File::create(&target)?;
+                std::io::copy(&mut entry, &mut output)?;
             }
-            let target = destination.join(&stripped);
-            let mut output = File::create(&target)?;
-            std::io::copy(&mut entry, &mut output)?;
         }
     } else {
         bail!("Unsupported archive format: {}", archive.display());
     }
     Ok(())
+}
+
+fn strip_archive_root(path: &Path) -> Option<PathBuf> {
+    let components: Vec<_> = path.components().collect();
+    match components.len() {
+        0 => None,
+        1 => Some(components[0].as_os_str().into()),
+        _ => {
+            let stripped: PathBuf = components[1..].iter().collect();
+            if stripped.components().count() == 1 {
+                Some(stripped)
+            } else {
+                None
+            }
+        }
+    }
 }
 
 fn uv_environment(settings: &Settings) -> Vec<(String, String)> {
@@ -1004,6 +1011,18 @@ mod tests {
         let destination2 = root.join("bin2");
         extract_uv_archive(&zip_path, &destination2)?;
         assert!(destination2.join("uv.exe").is_file());
+        let root_zip = root.join("uv-root.zip");
+        {
+            let file = File::create(&root_zip)?;
+            let mut archive = zip::ZipWriter::new(file);
+            let options = zip::write::SimpleFileOptions::default();
+            archive.start_file("uv.exe", options)?;
+            archive.write_all(b"hi")?;
+            archive.finish()?;
+        }
+        let destination3 = root.join("bin3");
+        extract_uv_archive(&root_zip, &destination3)?;
+        assert!(destination3.join("uv.exe").is_file());
         let bad = root.join("bad.txt");
         fs::write(&bad, "x")?;
         assert!(extract_uv_archive(&bad, &destination).is_err());
