@@ -21,6 +21,8 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install poetry
+        run: pipx install poetry
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.15.3"
@@ -42,8 +44,6 @@ jobs:
             ~/AppData/Local/uv/cache
           key: ${{ runner.os }}-uv-${{ hashFiles('**/Cargo.lock') }}
           restore-keys: ${{ runner.os }}-uv-
-      - name: Install poetry
-        run: pipx install poetry
       - run: poetry install --only main,dev
       - name: Build platform-tagged wheel with native launcher and PyO3 extension
         run: poetry run python scripts/build_wheel.py
