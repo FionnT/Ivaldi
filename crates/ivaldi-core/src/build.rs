@@ -233,6 +233,7 @@ mod tests {
         fs::write(&failing, "#!/bin/sh\nexit 3\n")?;
         fs::set_permissions(&failing, fs::Permissions::from_mode(0o755))?;
         assert!(build_project_wheel(&failing, &stage, &dist).is_err());
+        assert!(build_project_wheel(&root.join("missing-uv"), &stage, &dist).is_err());
         fs::remove_dir_all(root).ok();
         Ok(())
     }

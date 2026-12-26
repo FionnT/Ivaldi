@@ -96,7 +96,7 @@ mod tests {
         let empty_wheel = dist.join("empty.whl");
         let mut archive = zip::ZipWriter::new(std::fs::File::create(&empty_wheel)?);
         archive.start_file("demo.dist-info/METADATA", SimpleFileOptions::default())?;
-        archive.write_all(b"Metadata-Version: 2.5\n")?;
+        archive.write_all(b"Metadata-Version: 2.5\nVersion:   \n")?;
         archive.finish()?;
         std::fs::write(dist.join(".ivaldi-wheel"), "empty.whl")?;
         assert_eq!(resolve_project_version(&project, &dist, "9.9.9")?, ("9.9.9".to_string(), true));
