@@ -10,6 +10,15 @@
     "python"
   ],
   "properties": {
+    "mode": {
+      "type": "string",
+      "enum": [
+        "proxy",
+        "executor"
+      ],
+      "default": "proxy",
+      "description": "Launch mode: 'proxy' spawns the managed Python interpreter, while 'executor' runs the wrapped application in-process inside the compiled launcher."
+    },
     "app": {
       "$ref": "#/$defs/app"
     },
@@ -22,8 +31,8 @@
     "python": {
       "$ref": "#/$defs/python"
     },
-    "nuitka": {
-      "$ref": "#/$defs/nuitka"
+    "launcher": {
+      "$ref": "#/$defs/launcher"
     },
     "darwin": {
       "$ref": "#/$defs/platform"
@@ -166,13 +175,11 @@
         }
       }
     },
-    "nuitka": {
+    "launcher": {
       "type": "object",
+      "description": "Native launcher metadata and icon resources. Windows uses PE VERSIONINFO/icon resources; macOS and Linux embed metadata/icon resources in Mach-O sections or ELF notes.",
       "additionalProperties": false,
       "properties": {
-        "build_args": {
-          "$ref": "#/$defs/stringArray"
-        },
         "company-name": {
           "type": "string"
         },

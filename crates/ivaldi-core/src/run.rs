@@ -1,0 +1,546 @@
+use anyhow::{anyhow, bail, Context, Result};
+use std::ffi::CString;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use crate::config::Mode;
+use crate::paths::Settings;
+
+pub const ENTRYPOINT_RUNNER: &str = r#"
+import importlib
+import sys
+
+module_name, callable_name, *args = sys.argv[1:]
+sys.argv = [module_name, *args]
+entrypoint = importlib.import_module(module_name)
+for attribute in callable_name.split("."):
+    entrypoint = getattr(entrypoint, attribute)
+raise SystemExit(entrypoint())
+"#;
+
+pub fn entrypoint_command(entrypoint: &str, python: &Path, args: &[String]) -> Vec<String> {
+    if !entrypoint.contains(':') {
+        let mut command = vec![entrypoint.to_string()];
+        command.extend(args.iter().cloned());
+        return command;
+    }
+    let (module_name, callable_name) = entrypoint.split_once(':').unwrap_or((entrypoint, ""));
+    let mut command = vec![
+        python.to_string_lossy().into_owned(),
+        "-c".to_string(),
+        ENTRYPOINT_RUNNER.to_string(),
+        module_name.to_string(),
+        callable_name.to_string(),
+    ];
+    command.extend(args.iter().cloned());
+    command
+}
+
+pub fn run(settings: &Settings, args: &[String], executable: &Path) -> Result<i32> {
+    match settings.config.mode {
+        Mode::Proxy => run_proxy(settings, args),
+        Mode::Executor => run_executor(settings, args, executable),
+    }
+}
+
+pub fn run_proxy(settings: &Settings, args: &[String]) -> Result<i32> {
+    let python = settings.python.clone();
+    let uv = settings
+        .uv
+        .canonicalize()
+        .unwrap_or_else(|_| settings.uv.clone());
+    let cache = settings
+        .uv_cache
+        .canonicalize()
+        .unwrap_or_else(|_| settings.uv_cache.clone());
+    let mut command = Command::new(uv);
+    command
+        .arg("run")
+        .arg("--no-project")
+        .arg("--python")
+        .arg(&python)
+        .arg("--no-python-downloads")
+        .arg("--no-config")
+        .arg("--cache-dir")
+        .arg(&cache)
+        .arg("--");
+    for argument in entrypoint_command(&settings.config.app.entrypoint, &python, args) {
+        command.arg(argument);
+    }
+    command.current_dir(&settings.app);
+    let status = command.status().context("could not launch application")?;
+    Ok(status.code().unwrap_or(1))
+}
+
+fn version_parts(version: &str) -> (String, String) {
+    let trimmed = version.trim().trim_start_matches('v');
+    let mut parts = trimmed.split('.');
+    let major = parts.next().unwrap_or("3").to_string();
+    let minor = parts.next().unwrap_or("14").to_string();
+    (major, minor)
+}
+
+fn venv_site_packages(settings: &Settings, major: &str, minor: &str) -> PathBuf {
+    if cfg!(target_os = "windows") {
+        settings.venv.join("Lib").join("site-packages")
+    } else {
+        settings
+            .venv
+            .join("lib")
+            .join(format!("python{major}.{minor}"))
+            .join("site-packages")
+    }
+}
+
+fn candidate_base_roots(settings: &Settings, major: &str, minor: &str) -> Vec<PathBuf> {
+    let mut roots = Vec::new();
+    let pyvenv = settings.venv.join("pyvenv.cfg");
+    if let Ok(content) = std::fs::read_to_string(&pyvenv) {
+        for line in content.lines() {
+            if let Some((key, value)) = line.split_once('=') {
+                if key.trim() == "home" {
+                    let home = PathBuf::from(value.trim());
+                    let home_name = home
+                        .file_name()
+                        .and_then(|name| name.to_str())
+                        .unwrap_or("");
+                    if home_name == "bin" || home_name == "Scripts" {
+                        if let Some(parent) = home.parent() {
+                            roots.push(parent.to_path_buf());
+                        }
+                    }
+                    if home.join("bin").is_dir() || home.join("Scripts").is_dir() {
+                        if let Some(parent) = home.parent() {
+                            roots.push(parent.to_path_buf());
+                        }
+                    }
+                    roots.push(home);
+                }
+            }
+        }
+    }
+    if let Ok(entries) = std::fs::read_dir(&settings.bin) {
+        let prefix = format!("cpython-{major}.{minor}");
+        let mut dirs: Vec<PathBuf> = entries
+            .flatten()
+            .map(|entry| entry.path())
+            .filter(|path| path.is_dir())
+            .filter(|path| {
+                path.file_name()
+                    .and_then(|name| name.to_str())
+                    .map(|name| name.starts_with(&prefix))
+                    .unwrap_or(false)
+            })
+            .collect();
+        dirs.sort();
+        roots.extend(dirs);
+    }
+    roots
+}
+
+fn find_libpython(settings: &Settings, major: &str, minor: &str) -> Result<(PathBuf, PathBuf)> {
+    let mut candidates = Vec::new();
+    for root in candidate_base_roots(settings, major, minor) {
+        let mut files = Vec::new();
+        if cfg!(target_os = "windows") {
+            files.push(root.join(format!("python{major}{minor}.dll")));
+            files.push(root.join(format!("python{major}{minor}t.dll")));
+            files.push(root.join("python3.dll"));
+        } else if cfg!(target_os = "macos") {
+            files.push(
+                root.join("lib")
+                    .join(format!("libpython{major}.{minor}.dylib")),
+            );
+            files.push(
+                root.join("lib")
+                    .join(format!("libpython{major}.{minor}t.dylib")),
+            );
+        } else {
+            files.push(
+                root.join("lib")
+                    .join(format!("libpython{major}.{minor}.so.1.0")),
+            );
+            files.push(
+                root.join("lib")
+                    .join(format!("libpython{major}.{minor}.so")),
+            );
+            files.push(
+                root.join("lib")
+                    .join(format!("libpython{major}.{minor}t.so.1.0")),
+            );
+        }
+        for file in files {
+            if file.is_file() {
+                candidates.push((root.clone(), file));
+            }
+        }
+    }
+    candidates.into_iter().next().ok_or_else(|| {
+        anyhow!("could not locate libpython for Python {major}.{minor} in the managed runtime")
+    })
+}
+
+fn run_executor(settings: &Settings, args: &[String], executable: &Path) -> Result<i32> {
+    let (major, minor) = version_parts(&settings.config.python.version);
+    let (base_root, libpython) = find_libpython(settings, &major, &minor)?;
+    let site_packages = venv_site_packages(settings, &major, &minor);
+    if !site_packages.is_dir() {
+        bail!(
+            "The application virtual environment is missing: {}",
+            site_packages.display()
+        );
+    }
+
+    let launcher = executable
+        .canonicalize()
+        .unwrap_or_else(|_| executable.to_path_buf());
+    let base_root = base_root.canonicalize().unwrap_or(base_root);
+    let venv_root = settings
+        .venv
+        .canonicalize()
+        .unwrap_or_else(|_| settings.venv.clone());
+    let app_root = settings
+        .app
+        .canonicalize()
+        .unwrap_or_else(|_| settings.app.clone());
+    let site_packages = site_packages.canonicalize().unwrap_or(site_packages);
+
+    let script = build_bootstrap_script(
+        &launcher,
+        &venv_root,
+        &base_root,
+        &site_packages,
+        &app_root,
+        &settings.config.app.entrypoint,
+        args,
+    )?;
+    let script =
+        CString::new(script).map_err(|_| anyhow!("bootstrap script contains a NUL byte"))?;
+
+    // CPython uses PYTHONHOME during initialization to locate the base stdlib.
+    std::env::set_var("PYTHONHOME", &base_root);
+
+    #[cfg(unix)]
+    let library = unsafe {
+        libloading::os::unix::Library::open(Some(&libpython), libc::RTLD_NOW | libc::RTLD_GLOBAL)
+            .with_context(|| format!("could not load libpython from {}", libpython.display()))?
+    };
+    #[cfg(windows)]
+    let library = unsafe {
+        libloading::Library::new(&libpython)
+            .with_context(|| format!("could not load libpython from {}", libpython.display()))?
+    };
+
+    unsafe {
+        if let Ok(py_initialize) = library.get::<unsafe extern "C" fn()>(b"Py_Initialize\0") {
+            py_initialize();
+        } else {
+            let py_initialize_ex = library
+                .get::<unsafe extern "C" fn(i32)>(b"Py_InitializeEx\0")
+                .context("libpython does not export Py_Initialize or Py_InitializeEx")?;
+            py_initialize_ex(1);
+        }
+        std::env::remove_var("PYTHONHOME");
+
+        let py_run = library
+            .get::<unsafe extern "C" fn(*const std::ffi::c_char, *mut std::ffi::c_void) -> i32>(
+                b"PyRun_SimpleStringFlags\0",
+            )?;
+        let py_err_print = library.get::<unsafe extern "C" fn()>(b"PyErr_Print\0")?;
+        let py_finalize = library.get::<unsafe extern "C" fn() -> i32>(b"Py_FinalizeEx\0")?;
+
+        let result = py_run(script.as_ptr(), std::ptr::null_mut());
+        if result != 0 {
+            py_err_print();
+            let _ = py_finalize();
+            return Ok(1);
+        }
+        let code = std::env::var("IVALDI_EXIT_CODE")
+            .ok()
+            .and_then(|value| value.parse::<i32>().ok())
+            .unwrap_or(0);
+        std::env::remove_var("IVALDI_EXIT_CODE");
+        let _ = py_finalize();
+        Ok(code)
+    }
+}
+
+fn build_bootstrap_script(
+    launcher: &Path,
+    venv: &Path,
+    base: &Path,
+    site_packages: &Path,
+    app_dir: &Path,
+    entrypoint: &str,
+    args: &[String],
+) -> Result<String> {
+    let literal = |value: &str| -> Result<String> { Ok(serde_json::to_string(value)?) };
+    let launcher = literal(&launcher.to_string_lossy())?;
+    let venv = literal(&venv.to_string_lossy())?;
+    let base = literal(&base.to_string_lossy())?;
+    let site_packages = literal(&site_packages.to_string_lossy())?;
+    let app_dir = literal(&app_dir.to_string_lossy())?;
+    let entrypoint = literal(entrypoint)?;
+    let args = serde_json::to_string(args)?;
+
+    Ok(format!(
+        r#"
+import os
+import sys
+import importlib
+
+sys.executable = {launcher}
+sys.prefix = {venv}
+sys.exec_prefix = {venv}
+sys.base_prefix = {base}
+sys.base_exec_prefix = {base}
+site_packages = {site_packages}
+if site_packages not in sys.path:
+    sys.path.append(site_packages)
+app_dir = {app_dir}
+os.chdir(app_dir)
+if app_dir not in sys.path:
+    sys.path.insert(0, app_dir)
+os.environ.pop("PYTHONHOME", None)
+
+entrypoint = {entrypoint}
+args = {args}
+if ":" in entrypoint:
+    module_name, callable_name = entrypoint.split(":", 1)
+    sys.argv = [module_name, *args]
+    entrypoint_object = importlib.import_module(module_name)
+    for attribute in callable_name.split("."):
+        entrypoint_object = getattr(entrypoint_object, attribute)
+else:
+    import importlib.metadata as metadata
+    matches = [ep for ep in metadata.entry_points(group="console_scripts") if ep.name == entrypoint]
+    if not matches:
+        raise SystemExit(f"Could not resolve console script entrypoint: {{entrypoint}}")
+    if len(matches) > 1:
+        raise SystemExit(f"Ambiguous console script entrypoint: {{entrypoint}}")
+    selected = matches[0]
+    sys.argv = [entrypoint, *args]
+    entrypoint_object = importlib.import_module(selected.module)
+    for attribute in selected.attr.split("."):
+        entrypoint_object = getattr(entrypoint_object, attribute)
+
+try:
+    result = entrypoint_object()
+    exit_code = 0 if result is None else result
+except SystemExit as error:
+    exit_code = error.code
+if exit_code is None:
+    exit_code = 0
+if not isinstance(exit_code, int):
+    print(exit_code, file=sys.stderr)
+    exit_code = 1
+os.environ["IVALDI_EXIT_CODE"] = str(exit_code)
+"#
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[cfg(unix)]
+    use crate::config::parse_config;
+
+    #[test]
+    fn builds_entrypoint_commands_and_bootstrap_script() -> Result<(), Box<dyn std::error::Error>> {
+        let python = Path::new("/venv/bin/python");
+        assert_eq!(
+            entrypoint_command("script", python, &["a".to_string()]),
+            vec!["script", "a"]
+        );
+        let command = entrypoint_command("pkg:main", python, &["a".to_string()]);
+        assert_eq!(command[0], "/venv/bin/python");
+        assert!(command.contains(&"pkg".to_string()));
+        let script = build_bootstrap_script(
+            Path::new("/launcher"),
+            Path::new("/venv"),
+            Path::new("/base"),
+            Path::new("/venv/lib/site-packages"),
+            Path::new("/app"),
+            "pkg:main",
+            &["arg".to_string()],
+        )?;
+        assert!(script.contains("sys.executable = \"/launcher\""));
+        assert!(script.contains("entrypoint = \"pkg:main\""));
+        assert_eq!(version_parts("3.14.5"), ("3".to_string(), "14".to_string()));
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn runs_proxy_with_fake_uv_and_finds_python_roots() -> Result<(), Box<dyn std::error::Error>> {
+        use std::os::unix::fs::PermissionsExt;
+        let root = std::env::temp_dir().join(format!("ivaldi-run-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let bin = root.join("bin");
+        let venv = root.join("venv");
+        let app = root.join("app");
+        std::fs::create_dir_all(&bin)?;
+        std::fs::create_dir_all(venv.join("bin"))?;
+        std::fs::create_dir_all(&app)?;
+        let uv = bin.join("uv");
+        std::fs::write(&uv, "#!/bin/sh\nexit 7\n")?;
+        std::fs::set_permissions(&uv, std::fs::Permissions::from_mode(0o755))?;
+        let python = venv.join("bin/python");
+        std::fs::write(&python, "")?;
+        std::fs::write(
+            venv.join("pyvenv.cfg"),
+            format!("home = {}\n", bin.join("cpython-3.14.5/bin").display()),
+        )?;
+        let config = parse_config(
+            "mode = \"proxy\"\n[app]\nentrypoint = \"pkg:main\"\n[python]\nversion = \"3.14.5\"\n[darwin]\nlocation = \"app\"\nalias = \"app\"\n[linux]\nlocation = \"app\"\nalias = \"app\"\n[windows]\nlocation = \"app\"\nalias = \"app\"\n",
+        )
+        ?;
+        let settings = crate::paths::set_platform_home(config)?;
+        let settings = Settings {
+            app,
+            bin,
+            venv,
+            uv_cache: root.join("cache"),
+            uv,
+            python,
+            ..settings
+        };
+        assert_eq!(run_proxy(&settings, &[])?, 7);
+        std::fs::create_dir_all(settings.bin.join("cpython-3.14.5/bin"))?;
+        let roots = candidate_base_roots(&settings, "3", "14");
+        assert!(!roots.is_empty());
+        std::fs::write(
+            settings.venv.join("pyvenv.cfg"),
+            format!("home = {}\n", settings.bin.join("cpython-3.14.5").display()),
+        )?;
+        std::fs::create_dir_all(settings.bin.join("cpython-3.14.5/bin"))?;
+        let _ = candidate_base_roots(&settings, "3", "14");
+        assert_eq!(
+            venv_site_packages(&settings, "3", "14"),
+            settings.venv.join("lib/python3.14/site-packages")
+        );
+        assert!(find_libpython(&settings, "3", "14").is_err());
+        std::fs::remove_dir_all(root).ok();
+        Ok(())
+    }
+}
+
+#[cfg(all(test, unix))]
+mod executor_tests {
+    use super::*;
+    use crate::config::parse_config;
+
+    fn find_managed_python() -> Option<PathBuf> {
+        let output = std::process::Command::new("uv")
+            .args(["python", "find", "3.14.5", "--managed-python"])
+            .output()
+            .ok()?;
+        if !output.status.success() {
+            return None;
+        }
+        let path = PathBuf::from(String::from_utf8_lossy(&output.stdout).trim());
+        if path.is_file() {
+            Some(path)
+        } else {
+            None
+        }
+    }
+
+    #[test]
+    fn runs_executor_in_process_with_real_libpython() -> Result<(), Box<dyn std::error::Error>> {
+        let Some(managed_python) = find_managed_python() else {
+            return Ok(());
+        };
+        let root =
+            std::env::temp_dir().join(format!("ivaldi-executor-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let app = root.join("app");
+        let venv = root.join("venv");
+        let site = venv.join("lib/python3.14/site-packages");
+        std::fs::create_dir_all(&site)?;
+        std::fs::create_dir_all(&app)?;
+        std::fs::write(site.join("demo_mod.py"), "def main():\n    return 7\n")?;
+        std::fs::write(
+            venv.join("pyvenv.cfg"),
+            format!(
+                "home = {}\n",
+                managed_python.parent().ok_or("missing parent")?.display()
+            ),
+        )?;
+        let config = parse_config(
+            "mode = \"executor\"\n[app]\nentrypoint = \"demo_mod:main\"\n[python]\nversion = \"3.14.5\"\n[darwin]\nlocation = \"app\"\nalias = \"app\"\n[linux]\nlocation = \"app\"\nalias = \"app\"\n[windows]\nlocation = \"app\"\nalias = \"app\"\n",
+        )
+        ?;
+        let mut settings = crate::paths::set_platform_home(config)?;
+        settings.app = app;
+        settings.venv = venv;
+        settings.bin = root.join("bin");
+        settings.python = settings.venv.join("bin/python");
+        let executable = root.join("launcher");
+        std::fs::write(&executable, "")?;
+        let code = run_executor(&settings, &["a".to_string()], &executable)?;
+        assert_eq!(code, 7);
+        let _ = std::fs::remove_dir_all(root);
+        Ok(())
+    }
+}
+
+#[cfg(all(test, unix))]
+mod coverage_tests {
+    use super::*;
+    use crate::config::parse_config;
+
+    #[cfg(unix)]
+    #[test]
+    fn dispatches_run_and_handles_missing_venv_and_candidates(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        use std::os::unix::fs::PermissionsExt;
+        let root = std::env::temp_dir().join(format!("ivaldi-run-cov-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let bin = root.join("bin");
+        let venv = root.join("venv");
+        let app = root.join("app");
+        std::fs::create_dir_all(&bin)?;
+        std::fs::create_dir_all(venv.join("bin"))?;
+        std::fs::create_dir_all(&app)?;
+        let uv = bin.join("uv");
+        std::fs::write(&uv, "#!/bin/sh\nexit 3\n")?;
+        std::fs::set_permissions(&uv, std::fs::Permissions::from_mode(0o755))?;
+        let python = venv.join("bin/python");
+        std::fs::write(&python, "")?;
+        let config = parse_config(
+            "mode = \"proxy\"\n[app]\nentrypoint = \"pkg:main\"\n[python]\nversion = \"3.14.5\"\n[darwin]\nlocation = \"app\"\nalias = \"app\"\n[linux]\nlocation = \"app\"\nalias = \"app\"\n[windows]\nlocation = \"app\"\nalias = \"app\"\n",
+        )
+        ?;
+        let settings = crate::paths::set_platform_home(config)?;
+        let mut settings = Settings {
+            app,
+            bin,
+            venv,
+            uv_cache: root.join("cache"),
+            uv,
+            python,
+            ..settings
+        };
+        assert_eq!(run(&settings, &[], &root.join("launcher"))?, 3);
+        settings.config.mode = Mode::Executor;
+        assert!(run(&settings, &[], &root.join("launcher")).is_err());
+        std::fs::create_dir_all(settings.venv.join("lib/python3.14/site-packages"))?;
+        let base = root.join("base");
+        std::fs::create_dir_all(base.join("bin"))?;
+        std::fs::write(
+            settings.venv.join("pyvenv.cfg"),
+            format!("home = {}\n", base.join("bin").display()),
+        )?;
+        std::fs::create_dir_all(base.join("lib"))?;
+        #[cfg(target_os = "macos")]
+        std::fs::write(base.join("lib/libpython3.14.dylib"), "")?;
+        #[cfg(target_os = "linux")]
+        std::fs::write(base.join("lib/libpython3.14.so.1.0"), "")?;
+        let (found_base, found_lib) = find_libpython(&settings, "3", "14")?;
+        assert_eq!(found_base, base);
+        assert!(found_lib.is_file());
+        std::fs::remove_dir_all(root).ok();
+        Ok(())
+    }
+}

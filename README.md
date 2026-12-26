@@ -12,9 +12,21 @@ From the wrapped project:
 ivaldi build
 ```
 
-The command builds the project wheel in an isolated environment, places the wheel and `ivaldi.toml` in the embedded payload, optionally collects dependency wheels, and invokes Nuitka. The generated launcher is written to the project's `dist/` directory using the current platform's `alias`. Nuitka uses cached onefile extraction under a cache directory named by the platform's `location` value.
+The command builds the project wheel in an isolated environment, places the wheel and `ivaldi.toml` in the embedded payload, optionally collects dependency wheels, and assembles the native Rust launcher host with that payload. The generated launcher is written to the project's `dist/` directory using the current platform's `alias`. The launcher embeds a cached, checksum-verified payload.
 
-If dependency wheels are requested, Ivaldi uses `uv` from `PATH` when available. Otherwise it downloads the configured UV release into a versioned local tool cache and uses that copy.
+The native launcher host is built from `crates/ivaldi-launcher` with `cargo build --release` during development, or bundled as a prebuilt binary in packaged Ivaldi wheels. `IVALDI_LAUNCHER_HOST` can point at a specific host binary.
+
+The implementation is split into a Rust workspace under `crates/`:
+
+- `crates/ivaldi-core`: settings/config parsing, platform paths, build orchestration, file collection, wheel/version handling, payload assembly, native resource rewriting, installer/runtime logic, and command execution.
+- `crates/ivaldi-launcher`: the native launcher host binary embedded into generated launchers.
+- `crates/ivaldi-python`: the PyO3 extension exposing the public Python API through `ivaldi._ivaldi`.
+
+The Python package is only a thin shim (`ivaldi/__init__.py` and `ivaldi/__main__.py`). Run `python scripts/build_rust.py` to build both the launcher host and PyO3 extension into the local package tree, or `python scripts/build_wheel.py` to build a platform-tagged wheel containing both artifacts.
+
+Set the top-level `mode` setting to `proxy` (default) to spawn the managed Python interpreter, or `executor` to load the UV-managed shared `libpython` into the launcher process and execute the wrapped application in-process.
+
+If dependency wheels are requested, Ivaldi uses `uv` from `PATH` when available, or a versioned local tool cache under `.tools/<uv.version>/bin`.
 
 On the launcher's first run, Ivaldi downloads UV and the configured Python, creates a dedicated virtual environment in the platform data directory, installs the embedded wheel, and runs the configured entrypoint. Subsequent runs skip installation and forward their arguments through UV to that managed Python environment.
 
@@ -27,6 +39,8 @@ Run the compiled launcher with `--uninstall` to remove its installed runtime, co
 Add `ivaldi.toml` to the project being wrapped:
 
 ```toml
+mode = "proxy" # or "executor"
+
 [app]
 entrypoint = "my_package.cli:main"
 include = ["my_package/**/*", "README.md"]
@@ -43,8 +57,7 @@ build_args = []
 version = "3.14.5"
 install_args = []
 
-[nuitka]
-build_args = []
+[launcher]
 company-name = "Example Company"
 product-name = "My Application"
 file-description = "My packaged Python application"
@@ -96,7 +109,7 @@ The formal configuration definition is available in [`ivaldi.schema.json`](https
 
 ## Configuration Flags
 
-All default settings and flags are visible in [the ivaldi settings dataclass](https://github.com/FionnT/Ivaldi/blob/main/ivaldi/types/settings.py)
+All default settings and flags are visible in [`crates/ivaldi-core/src/settings.rs`](https://github.com/FionnT/Ivaldi/blob/main/crates/ivaldi-core/src/settings.rs) and `ivaldi.schema.json`.
 
 
 ```yaml
@@ -117,17 +130,16 @@ All default settings and flags are visible in [the ivaldi settings dataclass](ht
     example: ["*.pyc"]
 [uv,python]
   version:
-    description: Which Python or UVX version to use for your application. 
-    No compatability checks are performed, and the wrapped executable does not compile with these versions. 
-    `ivaldi build` will use local Python and UV, fetching only UV if required.
+    description: Which Python or UV version to use for your application.
+    `ivaldi build` uses `uv` from `PATH` or a local `.tools` cache; the generated launcher installs the configured managed Python at first run and the executor mode loads its shared libpython.
   install_args:
-    description: Are passed through to the corresponding UV, UVX, Python, and Nuitka commands. 
+    description: Are passed through to the corresponding UV and Python commands.
     note: Overwrites defaults, does not merge them.
     type: list[flag]
     example: ["--compile"]
-[uv,uvx,python,nuitka]:
+[uv,uvx]:
   build_args:
-    description: Are passed through to the corresponding UV, UVX, Python, and Nuitka commands. 
+    description: Are passed through to the corresponding UV and UVX commands.
     note: Overwrites defaults, does not merge them.
     type: list[flag]
     example: ["--compile",]
@@ -153,22 +165,62 @@ All default settings and flags are visible in [the ivaldi settings dataclass](ht
       - `true` requires sudo for running and installation.
       - `false` never requires them. 
     type: Literal[true, false, 'install', 'run']
-[nuitka]:
-  description: Nuitka metadata is passed as `--company-name`, `--product-name`, and `--file-description`. 
-  note: Relative icon paths are resolved from the wrapped project and translated to the platform-specific Nuitka icon option. On Windows, setting `company-name` also passes the wrapped project's version as Nuitka's file and product versions. Ivaldi checks `[project].version`, legacy `[tool.poetry].version`, and built wheel metadata before falling back to `[app].version`. If no version is configured, Ivaldi warns and uses the implicit `0.0.1` fallback. The resolved version must contain one to four numbers between 0 and 65535.
-  name: 
-    description: The name to give your executable program
-    type: str
-    example: mycli
-  company: 
-    description:
+[launcher]:
+  description: Native launcher metadata and icon settings (`company-name`, `product-name`, `file-description`, `icon`).
+  note: Relative icon paths are resolved from the wrapped project and validated. On Windows, PE VERSIONINFO and icon resources are rewritten natively. On macOS and Linux, metadata/icon resources are embedded natively in Mach-O sections / ELF notes. Ivaldi checks `[project].version`, legacy `[tool.poetry].version`, and built wheel metadata before falling back to `[app].version`.
+  company-name:
+    description: Company name written to native launcher metadata/resources.
     type: str
     example: My Company
-  icon: 
-    description: The icon for your program. Will only be visible on Windows, some Linux distro's, and if your application launches a GUI of some kind. 
+  product-name:
+    description: Product name written to native launcher metadata/resources.
+    type: str
+    example: My Application
+  file-description:
+    description: File description written to native launcher metadata/resources.
+    type: str
+    example: My packaged Python application
+  icon:
+    description: Icon embedded natively in Windows PE resources, macOS Mach-O resources, or Linux ELF notes.
     type: str(path)
     example: ./static/mycli.png
 
 ```
   
 
+
+
+## Development
+
+Requirements: Rust stable (with `rustfmt`, `clippy`, and `llvm-tools-preview`) and Python 3.11+ with Poetry and `maturin`.
+
+```console
+# Build the native launcher host and PyO3 extension into the package tree
+python scripts/build_rust.py
+
+# Run tests and strict lint checks
+cargo fmt --all -- --check
+cargo clippy --all-targets --all-features --workspace -- -D warnings
+cargo test --release --workspace
+python scripts/check_rust_coverage.py --minimum 95
+pytest -q
+
+# Build a platform-tagged wheel containing the launcher host and extension
+python scripts/build_wheel.py
+
+# Verify a wheel installs and builds a demo app without Rust or uv on PATH
+python scripts/check_clean_install.py dist/ivaldi-*.whl
+
+# macOS-only process identity smoke test for executor mode
+python scripts/check_macos_keychain.py
+```
+
+The workspace enforces strict Clippy lints (`clippy::all`, `correctness`, `suspicious`, `complexity`, `perf`, `style`, `unwrap_used`, `expect_used`, `panic`, `todo`, `unimplemented`, `unreachable`, and `dbg_macro`). The Rust coverage check enforces at least 95% line coverage.
+
+
+## Migrating from the Python-based release
+
+- The previous metadata configuration section has been replaced by the native `[launcher]` section (`company-name`, `product-name`, `file-description`, `icon`). Legacy metadata `build_args` and underscore aliases are no longer accepted.
+- The launcher is built from the Rust workspace. Python internals were removed; the Python package is now only the public shim over `ivaldi._ivaldi`.
+- `pip install ivaldi` installs a platform-tagged wheel containing the prebuilt launcher host and the `abi3` PyO3 extension. Building from source requires Rust stable with the components listed in `rust-toolchain.toml`.
+- Top-level `mode = "proxy"` preserves subprocess execution; `mode = "executor"` runs the application in-process inside the launcher binary.
