@@ -595,6 +595,8 @@ pub fn install_alias(settings: &Settings, executable: Option<&Path>) -> Result<O
     if !cfg!(target_os = "windows") {
         install_shell_alias(alias.as_str(), &destination)?;
         install_shell_path(&settings.exec)?;
+        let (config, _) = shell_config();
+        crate::admin::claim_root_owned(&[&settings.exec, &destination, &config]);
     }
     Ok(Some(destination))
 }
