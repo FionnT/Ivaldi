@@ -16,8 +16,8 @@ run = "ivaldi:run"
 install = "ivaldi:install"
 
 [build-system]
-requires = ["poetry-core>=2.0.0,<3.0.0"]
-build-backend = "poetry.core.masonry.api"
+requires = ["maturin>=1.17.0,<2.0.0"]
+build-backend = "maturin"
 
 [tool.poetry]
 packages = [{ include = "ivaldi", from = "." }]

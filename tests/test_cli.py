@@ -37,3 +37,19 @@ def test_module_entrypoint_exits_with_application_status(monkeypatch):
 def test_main_supports_short_help(capsys):
     assert ivaldi.main(["-h"]) == 0
     assert "Usage: ivaldi" in capsys.readouterr().out
+
+
+def test_main_rejects_extra_arguments_for_commands():
+    with pytest.raises(SystemExit, match="does not accept arguments"):
+        ivaldi.main(["install", "extra"])
+
+
+def test_main_supports_long_help(capsys):
+    assert ivaldi.main(["--help"]) == 0
+    assert "Usage: ivaldi" in capsys.readouterr().out
+
+
+def test_main_build_reports_missing_configuration(temp_path, monkeypatch):
+    monkeypatch.chdir(temp_path)
+    with pytest.raises(RuntimeError, match=r"Could not find ivaldi\.toml"):
+        ivaldi.main(["build"])
