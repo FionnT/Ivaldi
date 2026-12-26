@@ -41,6 +41,16 @@ def test_pyo3_load_config_and_platform_paths(temp_path):
     assert paths["venv"].endswith("venv")
 
 
+def test_pyo3_resolves_project_version(temp_path):
+    project = temp_path / "project"
+    dist = temp_path / "dist"
+    project.mkdir()
+    dist.mkdir()
+    (project / "pyproject.toml").write_text('[project]\nversion = "4.2.0"\n', encoding="utf-8")
+    assert _ivaldi.project_version(str(project), str(dist), "0.0.1") == ("4.2.0", False)
+    assert _ivaldi.project_version(str(temp_path / "missing"), str(dist), "0.0.1") == ("0.0.1", True)
+
+
 def test_pyo3_validates_location():
     assert _ivaldi.validate_location("com.example.app") is None
     with pytest.raises(ValueError, match="relative application subdirectory"):

@@ -1,0 +1,41 @@
+#!/usr/bin/env python3
+"""Build the native Ivaldi launcher host and optional PyO3 extension for local development."""
+
+from __future__ import annotations
+
+import platform
+import shutil
+import subprocess
+import sys
+import sysconfig
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def build() -> None:
+    subprocess.run(["cargo", "build", "--release", "--workspace"], cwd=ROOT, check=True)
+
+    target = ROOT / "target" / "release"
+    host_name = "ivaldi-launcher.exe" if platform.system() == "Windows" else "ivaldi-launcher"
+    host_source = target / host_name
+    host_destination = ROOT / "ivaldi" / "_bin" / host_name
+    host_destination.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(host_source, host_destination)
+    print(f"Copied launcher host to {host_destination}")
+
+    if platform.system() == "Windows":
+        library = target / "_ivaldi.dll"
+    elif platform.system() == "Darwin":
+        library = target / "lib_ivaldi.dylib"
+    else:
+        library = target / "lib_ivaldi.so"
+    if library.is_file():
+        suffix = sysconfig.get_config_var("EXT_SUFFIX") or ".so"
+        extension_destination = ROOT / "ivaldi" / f"_ivaldi{suffix}"
+        shutil.copy2(library, extension_destination)
+        print(f"Copied PyO3 extension to {extension_destination}")
+
+
+if __name__ == "__main__":
+    build()

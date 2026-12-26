@@ -8,6 +8,7 @@ use ivaldi_core::assemble::assemble_launcher as core_assemble_launcher;
 use ivaldi_core::config::{load_config, validate_location as core_validate_location, AdminMode};
 use ivaldi_core::install::{install_all as core_install_all, is_installed as core_is_installed, uninstall as core_uninstall};
 use ivaldi_core::paths::set_platform_home;
+use ivaldi_core::version::resolve_project_version;
 
 fn to_py_error(error: impl std::fmt::Display) -> PyErr {
     PyValueError::new_err(error.to_string())
@@ -97,6 +98,11 @@ fn uninstall(config_path: &str) -> PyResult<()> {
 }
 
 #[pyfunction]
+fn project_version(project: &str, dist: &str, fallback: &str) -> PyResult<(String, bool)> {
+    resolve_project_version(Path::new(project), Path::new(dist), fallback).map_err(to_py_error)
+}
+
+#[pyfunction]
 fn version() -> &'static str {
     env!("CARGO_PKG_VERSION")
 }
@@ -110,6 +116,7 @@ fn _ivaldi(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(is_installed, m)?)?;
     m.add_function(wrap_pyfunction!(install, m)?)?;
     m.add_function(wrap_pyfunction!(uninstall, m)?)?;
+    m.add_function(wrap_pyfunction!(project_version, m)?)?;
     m.add_function(wrap_pyfunction!(version, m)?)?;
     Ok(())
 }

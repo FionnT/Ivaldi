@@ -123,6 +123,17 @@ def get_executable_name(settings: Settings) -> str:
 
 def get_project_version(settings: Settings) -> str:
     """Resolve the wrapped project's version, with app.version as fallback."""
+    if _rust_core is not None:
+        version, used_fallback = _rust_core.project_version(
+            str(settings.dirs.project),
+            str(settings.dirs.dist),
+            str(settings.app.version),
+        )
+        version = str(version)
+        if used_fallback and version == "0.0.1":
+            logger.warning("No application version metadata found; using the implicit fallback version 0.0.1")
+        return version
+
     pyproject = settings.dirs.project / "pyproject.toml"
     if pyproject.is_file():
         with open(pyproject, "rb") as file:

@@ -236,6 +236,8 @@ dist/*
 
 ivaldi/dist/*
 ivaldi/stage/*
+ivaldi/_bin/
+*.pyd
 **/__pycache__
 __pycache__
 *.pyc
