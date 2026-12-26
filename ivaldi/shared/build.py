@@ -220,6 +220,15 @@ def find_launcher_host() -> Path:
     for candidate in candidates:
         if candidate.is_file():
             return candidate
+
+    workspace = Path(__file__).resolve().parents[2]
+    if (workspace / "Cargo.toml").is_file():
+        logger.info("Building Ivaldi launcher host with cargo")
+        subprocess.run(["cargo", "build", "--release", "-p", "ivaldi-launcher"], cwd=workspace, check=True)
+        candidate = workspace / "target" / "release" / executable
+        if candidate.is_file():
+            return candidate
+
     raise FileNotFoundError("Could not find the Ivaldi launcher host. Build it with `cargo build --release` or install a packaged Ivaldi wheel.")
 
 

@@ -13,7 +13,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def build() -> None:
+def build(host_only: bool = False) -> None:
     subprocess.run(["cargo", "build", "--release", "--workspace"], cwd=ROOT, check=True)
 
     target = ROOT / "target" / "release"
@@ -23,6 +23,8 @@ def build() -> None:
     host_destination.parent.mkdir(parents=True, exist_ok=True)
     shutil.copy2(host_source, host_destination)
     print(f"Copied launcher host to {host_destination}")
+    if host_only:
+        return
 
     if platform.system() == "Windows":
         library = target / "_ivaldi.dll"
@@ -38,4 +40,4 @@ def build() -> None:
 
 
 if __name__ == "__main__":
-    build()
+    build(host_only="--host-only" in sys.argv[1:])
