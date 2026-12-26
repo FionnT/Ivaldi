@@ -289,6 +289,12 @@ mod success_tests {
             dir_header.set_mode(0o755);
             dir_header.set_cksum();
             builder.append_data(&mut dir_header, "dist/sub", std::io::empty())?;
+            let mut link_header = tar::Header::new_gnu();
+            link_header.set_entry_type(tar::EntryType::Symlink);
+            link_header.set_size(0);
+            link_header.set_mode(0o777);
+            link_header.set_cksum();
+            builder.append_link(&mut link_header, "dist/link", "ivaldi.toml")?;
             builder.finish()?;
         }
         let payload = encoder.finish()?;
