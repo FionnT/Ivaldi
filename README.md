@@ -218,9 +218,9 @@ python scripts/check_macos_keychain.py
 The workspace enforces strict Clippy lints (`clippy::all`, `correctness`, `suspicious`, `complexity`, `perf`, `style`, `unwrap_used`, `expect_used`, `panic`, `todo`, `unimplemented`, `unreachable`, and `dbg_macro`). The Rust coverage check enforces at least 95% line coverage.
 
 
-## Migrating from the Python/Nuitka-based release
+## Migrating from the Python-based release
 
-- The `[nuitka]` configuration section has been replaced by the native `[launcher]` section (`company-name`, `product-name`, `file-description`, `icon`). The legacy `build_args` setting and underscore aliases are no longer accepted.
-- The launcher is built from the Rust workspace instead of invoking Nuitka. Python internals were removed; the Python package is now only the public shim over `ivaldi._ivaldi`.
+- The previous metadata configuration section has been replaced by the native `[launcher]` section (`company-name`, `product-name`, `file-description`, `icon`). Legacy metadata `build_args` and underscore aliases are no longer accepted.
+- The launcher is built from the Rust workspace. Python internals were removed; the Python package is now only the public shim over `ivaldi._ivaldi`.
 - `pip install ivaldi` installs a platform-tagged wheel containing the prebuilt launcher host and the `abi3` PyO3 extension. Building from source requires Rust stable with the components listed in `rust-toolchain.toml`.
 - Top-level `mode = "proxy"` preserves subprocess execution; `mode = "executor"` runs the application in-process inside the launcher binary.

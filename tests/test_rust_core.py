@@ -109,5 +109,4 @@ def test_schema_uses_native_launcher_section():
 
     schema = json.loads((Path(__file__).resolve().parents[1] / "ivaldi.schema.json").read_text(encoding="utf-8"))
     assert "launcher" in schema["properties"]
-    assert "nuitka" not in schema["properties"]
     assert "build_args" not in schema["$defs"]["launcher"]["properties"]

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build the native Ivaldi launcher host and optional PyO3 extension for local development."""
+"""Build the native Ivaldi launcher host and PyO3 extension for local development."""
 
 from __future__ import annotations
 
