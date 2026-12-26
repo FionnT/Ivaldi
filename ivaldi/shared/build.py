@@ -131,7 +131,7 @@ def build_all_wheels(settings: Settings, wheel_location: Path | None = None):
 
 def get_executable_name(settings: Settings) -> str:
     if _rust_core is not None:
-        return _rust_core.executable_name(settings.platform.alias, settings.platform.name, settings.dirs.project.name, platform.system() == "Windows")
+        return str(_rust_core.executable_name(settings.platform.alias, settings.platform.name, settings.dirs.project.name, platform.system() == "Windows"))
     name = settings.platform.alias or settings.platform.name or settings.dirs.project.name
     if platform.system() == "Windows" and not name.lower().endswith(".exe"):
         name += ".exe"

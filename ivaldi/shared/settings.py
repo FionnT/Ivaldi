@@ -1,3 +1,4 @@
+import importlib
 import json
 import logging
 import os
@@ -13,12 +14,33 @@ from ivaldi.types.settings import UV, UVX, App, Directories, Nuitka, Platform, P
 
 system = platform.system()
 logger = logging.getLogger(__name__)
+
+try:
+    _rust_core = importlib.import_module("ivaldi._ivaldi")
+except ImportError:
+    _rust_core = None
 SCHEMA_URL = "https://raw.githubusercontent.com/FionnT/Ivaldi/main/ivaldi.schema.json"
 GENERATED_CONFIG_HEADER = "# Generated from [tool.ivaldi] in pyproject.toml"
 
 
 def set_platform_home(settings: Settings) -> Settings:
     location = require(settings.platform.location, "platform.location")
+    if _rust_core is not None:
+        try:
+            directories = json.loads(_rust_core.platform_directories_json(system, str(user_home()), location, dict(os.environ)))
+        except ValueError as error:
+            raise RuntimeError(str(error)) from error
+        settings.dirs.app = Path(directories["app"])
+        settings.dirs.exec = Path(directories["exec"])
+        if system == "Windows":
+            settings.dirs.exec = settings.dirs.exec.resolve()
+        settings.dirs.bin = Path(directories["bin"])
+        settings.dirs.venv = Path(directories["venv"])
+        settings.dirs.uv = Path(directories["uv"])
+        settings.bin.uv = Path(directories["uv_path"])
+        settings.bin.uvx = Path(directories["uvx"])
+        settings.bin.python = Path(directories["python"])
+        return settings
 
     if system == "Darwin":
         home = user_home()
@@ -54,6 +76,13 @@ def set_platform_home(settings: Settings) -> Settings:
 
 def format_toml_value(value: object) -> str:
     """Serialize a supported Ivaldi configuration value as TOML."""
+    if _rust_core is not None:
+        if not isinstance(value, (str, bool, int, float, list)):
+            raise TypeError(f"Unsupported Ivaldi configuration value: {value!r}")
+        try:
+            return str(_rust_core.format_toml_value(json.dumps(value, ensure_ascii=False)))
+        except ValueError as error:
+            raise TypeError(f"Unsupported Ivaldi configuration value: {value!r}") from error
     if isinstance(value, str):
         return json.dumps(value, ensure_ascii=False)
     if isinstance(value, bool):
@@ -67,6 +96,8 @@ def format_toml_value(value: object) -> str:
 
 def format_toml_key(key: str) -> str:
     """Quote TOML keys only when they cannot use bare-key syntax."""
+    if _rust_core is not None:
+        return str(_rust_core.format_toml_key(key))
     if key and all(character.isascii() and (character.isalnum() or character in "_-") for character in key):
         return key
     return json.dumps(key, ensure_ascii=False)
@@ -196,7 +227,11 @@ def load_settings(location: Path, build: bool = False) -> Settings:
 
 def check_application_location(settings: Settings) -> None:
     """Ensure the configured location is a subdirectory, so removing it cannot touch shared directories."""
-    location_path = Path(require(settings.platform.location, "platform.location"))
+    location = require(settings.platform.location, "platform.location")
+    if _rust_core is not None:
+        _rust_core.check_application_location_rs(location)
+        return
+    location_path = Path(location)
     if location_path.is_absolute() or location_path == Path() or ".." in location_path.parts:
         raise ValueError("platform.location must be a relative application subdirectory")
 
@@ -253,6 +288,11 @@ def load_runtime_directories(settings: Settings) -> Settings:
 def is_installed(settings: Settings) -> bool:
     """Return whether the complete runtime needed to launch the app exists."""
     settings = load_runtime_directories(settings)
+    if _rust_core is not None:
+        dist = getattr(settings.dirs, "dist", None)
+        if dist is None:
+            return (settings.dirs.app / IVALDI.INSTALL_MARKER).is_file()
+        return bool(_rust_core.is_installed_paths_rs(str(settings.dirs.app), str(dist)))
 
     marker = settings.dirs.app / IVALDI.INSTALL_MARKER
     if not marker.is_file():

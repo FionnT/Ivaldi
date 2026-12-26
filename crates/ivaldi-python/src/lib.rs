@@ -13,6 +13,10 @@ use ivaldi_core::collect::collect_relative_paths;
 use ivaldi_core::config::{load_config, validate_location as core_validate_location, AdminMode};
 use ivaldi_core::install::{install_all as core_install_all, is_installed as core_is_installed, uninstall as core_uninstall};
 use ivaldi_core::paths::set_platform_home;
+use ivaldi_core::settings::{
+    check_application_location, format_toml_key as core_format_toml_key, format_toml_value as core_format_toml_value,
+    is_installed_paths, platform_directories,
+};
 use ivaldi_core::version::resolve_project_version;
 
 fn to_py_error(error: impl std::fmt::Display) -> PyErr {
@@ -141,6 +145,38 @@ fn dependency_wheel_command(
 #[pyfunction]
 fn wheel_requirement(wheel: &str, all_extras: bool) -> PyResult<String> {
     core_wheel_requirement(Path::new(wheel), all_extras).map_err(to_py_error)
+}
+
+#[pyfunction]
+fn format_toml_value(json_value: &str) -> PyResult<String> {
+    let value: serde_json::Value = serde_json::from_str(json_value).map_err(to_py_error)?;
+    core_format_toml_value(&value).map_err(to_py_error)
+}
+
+#[pyfunction]
+fn format_toml_key(key: &str) -> String {
+    core_format_toml_key(key)
+}
+
+#[pyfunction]
+fn platform_directories_json(
+    system: &str,
+    home: &str,
+    location: &str,
+    env: std::collections::HashMap<String, String>,
+) -> PyResult<String> {
+    let value = platform_directories(system, Path::new(home), location, &env).map_err(to_py_error)?;
+    serde_json::to_string(&value).map_err(to_py_error)
+}
+
+#[pyfunction]
+fn check_application_location_rs(location: &str) -> PyResult<()> {
+    check_application_location(location).map_err(to_py_error)
+}
+
+#[pyfunction]
+fn is_installed_paths_rs(app: &str, dist: &str) -> bool {
+    is_installed_paths(Path::new(app), Path::new(dist))
 }
 
 #[pyfunction]
@@ -306,6 +342,11 @@ fn _ivaldi(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(executable_name, m)?)?;
     m.add_function(wrap_pyfunction!(dependency_wheel_command, m)?)?;
     m.add_function(wrap_pyfunction!(wheel_requirement, m)?)?;
+    m.add_function(wrap_pyfunction!(format_toml_value, m)?)?;
+    m.add_function(wrap_pyfunction!(format_toml_key, m)?)?;
+    m.add_function(wrap_pyfunction!(platform_directories_json, m)?)?;
+    m.add_function(wrap_pyfunction!(check_application_location_rs, m)?)?;
+    m.add_function(wrap_pyfunction!(is_installed_paths_rs, m)?)?;
     m.add_function(wrap_pyfunction!(version, m)?)?;
     m.add_function(wrap_pyfunction!(main, m)?)?;
     m.add_function(wrap_pyfunction!(build, m)?)?;

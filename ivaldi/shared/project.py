@@ -16,7 +16,7 @@ from ivaldi.types.settings import Settings
 def get_wheel_requirement(wheel: Path, all_extras: bool) -> str:
     if _rust_core is not None:
         try:
-            return _rust_core.wheel_requirement(str(wheel), all_extras)
+            return str(_rust_core.wheel_requirement(str(wheel), all_extras))
         except ValueError as error:
             raise RuntimeError(str(error)) from error
     requirement = str(wheel.resolve())

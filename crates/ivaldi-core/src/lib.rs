@@ -7,4 +7,5 @@ pub mod metadata;
 pub mod paths;
 pub mod payload;
 pub mod run;
+pub mod settings;
 pub mod version;
