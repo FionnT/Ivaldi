@@ -148,6 +148,13 @@ mod tests {
         assert_eq!(&bytes[bytes.len() - 16..], PAYLOAD_MAGIC);
         assert!(assemble_launcher(&root.join("missing"), &root.join("dist"), &output, None).is_err());
         assert!(assemble_launcher(&host, &root.join("missing"), &output, None).is_err());
+        assert!(assemble_launcher(&host, &root.join("dist"), &output, Some("{bad")).is_err());
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink("ivaldi.toml", root.join("dist/link")).unwrap();
+            assemble_launcher(&host, &root.join("dist"), &output, None).unwrap();
+        }
+        assemble_launcher(&host, &root.join("dist"), &output, None).unwrap();
         fs::remove_dir_all(root).ok();
     }
 }

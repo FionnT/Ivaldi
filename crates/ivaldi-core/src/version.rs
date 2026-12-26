@@ -89,6 +89,15 @@ mod tests {
         std::fs::write(dist.join(".ivaldi-wheel"), "demo.whl").unwrap();
         assert_eq!(resolve_project_version(&project, &dist, "9.9.9").unwrap(), ("3.4.5".to_string(), false));
 
+        std::fs::write(dist.join(".ivaldi-wheel"), "missing.whl").unwrap();
+        assert_eq!(resolve_project_version(&project, &dist, "9.9.9").unwrap(), ("9.9.9".to_string(), true));
+        let empty_wheel = dist.join("empty.whl");
+        let mut archive = zip::ZipWriter::new(std::fs::File::create(&empty_wheel).unwrap());
+        archive.start_file("demo.dist-info/METADATA", SimpleFileOptions::default()).unwrap();
+        archive.write_all(b"Metadata-Version: 2.5\n").unwrap();
+        archive.finish().unwrap();
+        std::fs::write(dist.join(".ivaldi-wheel"), "empty.whl").unwrap();
+        assert_eq!(resolve_project_version(&project, &dist, "9.9.9").unwrap(), ("9.9.9".to_string(), true));
         std::fs::remove_dir_all(root).ok();
     }
 }

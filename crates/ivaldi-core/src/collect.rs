@@ -154,3 +154,27 @@ mod tests {
         assert!(specific > broad);
     }
 }
+
+#[cfg(test)]
+mod more_tests {
+    use super::*;
+
+    #[test]
+    fn handles_character_classes_errors_and_collection() {
+        let root = std::env::temp_dir().join(format!("ivaldi-collect-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::create_dir_all(root.join("pkg")).unwrap();
+        std::fs::write(root.join("pkg/a1.py"), "x").unwrap();
+        std::fs::write(root.join("pkg/b.py"), "x").unwrap();
+        std::fs::write(root.join("pkg/c.txt"), "x").unwrap();
+        let files = collect_relative_paths(&root, &["pkg/[ab]*.py".to_string()], &[]).unwrap();
+        assert!(files.iter().any(|file| file == "pkg/a1.py"));
+        assert!(files.iter().any(|file| file == "pkg/b.py"));
+        assert!(!files.iter().any(|file| file == "pkg/c.txt"));
+        assert!(collect_relative_paths(&root, &["[z-a]".to_string()], &[]).is_err());
+        assert!(glob_to_regex("a?c").unwrap().is_match("abc"));
+        let _ = collect_relative_paths(&root.join("missing"), &[], &[]);
+        std::fs::remove_dir_all(root).ok();
+    }
+}

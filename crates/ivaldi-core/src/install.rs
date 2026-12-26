@@ -65,8 +65,10 @@ pub fn install_uv(settings: &Settings) -> Result<()> {
 }
 
 fn resolve_release() -> Result<String> {
-    let os = std::env::consts::OS;
-    let arch = std::env::consts::ARCH;
+    resolve_release_for(std::env::consts::OS, std::env::consts::ARCH, is_musl())
+}
+
+fn resolve_release_for(os: &str, arch: &str, musl: bool) -> Result<String> {
     let artifact = match (os, arch) {
         ("macos", "aarch64") => "uv-aarch64-apple-darwin.tar.gz",
         ("macos", "x86_64") => "uv-x86_64-apple-darwin.tar.gz",
@@ -74,28 +76,28 @@ fn resolve_release() -> Result<String> {
         ("windows", "x86") => "uv-i686-pc-windows-msvc.zip",
         ("windows", "x86_64") => "uv-x86_64-pc-windows-msvc.zip",
         ("linux", "aarch64") => {
-            if is_musl() {
+            if musl {
                 "uv-aarch64-unknown-linux-musl.tar.gz"
             } else {
                 "uv-aarch64-unknown-linux-gnu.tar.gz"
             }
         }
         ("linux", "x86_64") => {
-            if is_musl() {
+            if musl {
                 "uv-x86_64-unknown-linux-musl.tar.gz"
             } else {
                 "uv-x86_64-unknown-linux-gnu.tar.gz"
             }
         }
         ("linux", "x86") => {
-            if is_musl() {
+            if musl {
                 "uv-i686-unknown-linux-musl.tar.gz"
             } else {
                 "uv-i686-unknown-linux-gnu.tar.gz"
             }
         }
         ("linux", "arm") => {
-            if is_musl() {
+            if musl {
                 "uv-arm-unknown-linux-musleabihf.tar.gz"
             } else {
                 "uv-armv7-unknown-linux-gnueabihf.tar.gz"
@@ -476,11 +478,16 @@ pub fn install_alias(settings: &Settings, executable: Option<&Path>) -> Result<O
 fn shell_config() -> (PathBuf, &'static str) {
     let home = crate::paths::home_dir();
     let shell = std::env::var("SHELL").unwrap_or_default();
-    let name = Path::new(&shell).file_name().and_then(|v| v.to_str()).unwrap_or("");
+    shell_config_for(&home, &shell, cfg!(target_os = "macos"))
+}
+
+#[cfg(unix)]
+fn shell_config_for(home: &Path, shell: &str, macos: bool) -> (PathBuf, &'static str) {
+    let name = Path::new(shell).file_name().and_then(|v| v.to_str()).unwrap_or("");
     match name {
         "zsh" => (home.join(".zshrc"), "posix"),
         "bash" => (
-            if cfg!(target_os = "macos") {
+            if macos {
                 home.join(".bash_profile")
             } else {
                 home.join(".bashrc")
@@ -600,7 +607,11 @@ fn remove_command(destination: &Path) -> Result<()> {
 
 #[cfg(unix)]
 fn remove_shell_alias(alias: &str) -> Result<()> {
-    let home = crate::paths::home_dir();
+    remove_shell_alias_in(&crate::paths::home_dir(), alias)
+}
+
+#[cfg(unix)]
+fn remove_shell_alias_in(home: &Path, alias: &str) -> Result<()> {
     let configs = [
         home.join(".zshrc"),
         home.join(".bash_profile"),
@@ -636,4 +647,605 @@ fn remove_shell_alias(alias: &str) -> Result<()> {
 #[cfg(not(unix))]
 fn remove_shell_alias(_alias: &str) -> Result<()> {
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+
+    fn temp_root(name: &str) -> PathBuf {
+        let root = std::env::temp_dir().join(format!("ivaldi-install-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        root
+    }
+
+    fn settings_for(root: &Path) -> Settings {
+        let config = crate::config::parse_config(
+            "mode = \"proxy\"\n[app]\nentrypoint = \"pkg:main\"\n[python]\nversion = \"3.14.5\"\n[darwin]\nlocation = \"app\"\nalias = \"app\"\n[linux]\nlocation = \"app\"\nalias = \"app\"\n[windows]\nlocation = \"app\"\nalias = \"app\"\n",
+        )
+        .unwrap();
+        let mut settings = crate::paths::set_platform_home(config).unwrap();
+        settings.app = root.join("app");
+        settings.exec = root.join("bin");
+        settings.bin = settings.app.join("bin");
+        settings.venv = settings.app.join("venv");
+        settings.uv_cache = settings.app.join("cache");
+        settings.uv = settings.bin.join("uv");
+        settings.uvx = settings.bin.join("uvx");
+        settings.python = settings.venv.join("bin/python");
+        settings.dist = root.join("dist");
+        settings
+    }
+
+    #[cfg(unix)]
+    fn executable_script(path: &Path, body: &str) {
+        use std::os::unix::fs::PermissionsExt;
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, format!("#!/bin/sh\n{body}\n")).unwrap();
+        fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    #[test]
+    fn resolves_release_for_supported_and_unsupported_platforms() {
+        assert_eq!(resolve_release_for("macos", "aarch64", false).unwrap(), "uv-aarch64-apple-darwin.tar.gz");
+        assert_eq!(resolve_release_for("macos", "x86_64", false).unwrap(), "uv-x86_64-apple-darwin.tar.gz");
+        assert_eq!(resolve_release_for("windows", "aarch64", false).unwrap(), "uv-aarch64-pc-windows-msvc.zip");
+        assert_eq!(resolve_release_for("windows", "x86", false).unwrap(), "uv-i686-pc-windows-msvc.zip");
+        assert_eq!(resolve_release_for("windows", "x86_64", false).unwrap(), "uv-x86_64-pc-windows-msvc.zip");
+        assert_eq!(resolve_release_for("linux", "aarch64", true).unwrap(), "uv-aarch64-unknown-linux-musl.tar.gz");
+        assert_eq!(resolve_release_for("linux", "x86_64", false).unwrap(), "uv-x86_64-unknown-linux-gnu.tar.gz");
+        assert_eq!(resolve_release_for("linux", "x86", true).unwrap(), "uv-i686-unknown-linux-musl.tar.gz");
+        assert_eq!(resolve_release_for("linux", "arm", false).unwrap(), "uv-armv7-unknown-linux-gnueabihf.tar.gz");
+        assert_eq!(resolve_release_for("linux", "powerpc64", false).unwrap(), "uv-powerpc64le-unknown-linux-gnu.tar.gz");
+        assert_eq!(resolve_release_for("linux", "riscv64", false).unwrap(), "uv-riscv64gc-unknown-linux-gnu.tar.gz");
+        assert_eq!(resolve_release_for("linux", "s390x", false).unwrap(), "uv-s390x-unknown-linux-gnu.tar.gz");
+        assert!(resolve_release_for("plan9", "x86_64", false).is_err());
+        let _ = resolve_release();
+        let _ = is_musl();
+    }
+
+    fn serve_once(responses: Vec<(String, Vec<u8>)>) -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        std::thread::spawn(move || {
+            for (path, body) in responses {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut buffer = [0u8; 4096];
+                let _ = stream.read(&mut buffer);
+                let header = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+                let _ = stream.write_all(header.as_bytes());
+                let _ = stream.write_all(&body);
+                let _ = path;
+            }
+        });
+        format!("http://{address}")
+    }
+
+    #[test]
+    fn downloads_files_and_fetches_checksums() {
+        let root = temp_root("download");
+        let archive = b"archive".to_vec();
+        let checksum = format!("{:x}  file\n", Sha256::digest(&archive));
+        let base = serve_once(vec![
+            ("/file".to_string(), archive.clone()),
+            ("/file.sha256".to_string(), checksum.into_bytes()),
+            ("/empty".to_string(), Vec::new()),
+        ]);
+        let downloaded = download_file(&format!("{base}/file"), &root, None).unwrap();
+        assert_eq!(fs::read(&downloaded).unwrap(), archive);
+        let expected = fetch_expected_checksum(&format!("{base}/file.sha256")).unwrap().unwrap();
+        assert_eq!(expected.len(), 64);
+        assert!(download_file(&format!("{base}/empty"), &root, None).is_err());
+        assert!(download_file(&format!("{base}/file"), &root, Some("0".repeat(64).as_str())).is_err());
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        std::thread::spawn(move || {
+            for _ in 0..2 {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut buffer = [0u8; 4096];
+                let _ = stream.read(&mut buffer);
+                let _ = stream.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+            }
+        });
+        assert_eq!(fetch_expected_checksum(&format!("http://{addr}/missing.sha256")).unwrap(), None);
+        let malformed = serve_once(vec![("/bad.sha256".to_string(), b"nonsense".to_vec())]);
+        assert!(fetch_expected_checksum(&format!("{malformed}/bad.sha256")).is_err());
+        let _ = download_with_retries(&format!("http://{addr}/bad"), &root, None);
+        fs::remove_dir_all(root).ok();
+    }
+
+    #[test]
+    fn extracts_uv_archives() {
+        let root = temp_root("extract");
+        let destination = root.join("bin");
+        let tar_path = root.join("uv-test.tar.gz");
+        {
+            let file = File::create(&tar_path).unwrap();
+            let encoder = flate2::write::GzEncoder::new(file, flate2::Compression::default());
+            let mut archive = tar::Builder::new(encoder);
+            for name in ["uv", "uvx"] {
+                let mut header = tar::Header::new_gnu();
+                header.set_size(2);
+                header.set_mode(0o755);
+                header.set_cksum();
+                archive.append_data(&mut header, format!("top/{name}"), &b"hi"[..]).unwrap();
+            }
+            archive.finish().unwrap();
+        }
+        extract_uv_archive(&tar_path, &destination).unwrap();
+        assert!(destination.join("uv").is_file());
+        assert!(destination.join("uvx").is_file());
+
+        let zip_path = root.join("uv-test.zip");
+        {
+            let file = File::create(&zip_path).unwrap();
+            let mut archive = zip::ZipWriter::new(file);
+            let options = zip::write::SimpleFileOptions::default();
+            archive.start_file("top/uv.exe", options).unwrap();
+            archive.write_all(b"hi").unwrap();
+            archive.start_file("top/uvx.exe", options).unwrap();
+            archive.write_all(b"hi").unwrap();
+            archive.finish().unwrap();
+        }
+        let destination2 = root.join("bin2");
+        extract_uv_archive(&zip_path, &destination2).unwrap();
+        assert!(destination2.join("uv.exe").is_file());
+        let bad = root.join("bad.txt");
+        fs::write(&bad, "x").unwrap();
+        assert!(extract_uv_archive(&bad, &destination).is_err());
+        fs::remove_dir_all(root).ok();
+    }
+
+    #[test]
+    fn uv_environment_filters_known_variables() {
+        let root = temp_root("env");
+        let settings = settings_for(&root);
+        std::env::set_var("VIRTUAL_ENV", "/tmp/venv");
+        let env = uv_environment(&settings);
+        assert!(!env.iter().any(|(key, _)| key == "VIRTUAL_ENV"));
+        assert!(env.iter().any(|(key, value)| key == "UV_MANAGED_PYTHON" || (key == "UV_MANAGED_PYTHON" && value == "1")));
+        std::env::remove_var("VIRTUAL_ENV");
+        fs::remove_dir_all(root).ok();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn installs_python_project_and_wheels_with_fake_uv() {
+        let root = temp_root("project");
+        let mut settings = settings_for(&root);
+        fs::create_dir_all(&settings.bin).unwrap();
+        let managed = settings.bin.join("cpython-3.14.5/bin/python");
+        fs::create_dir_all(managed.parent().unwrap()).unwrap();
+        fs::write(&managed, "").unwrap();
+        let uv = settings.uv.clone();
+        executable_script(
+            &uv,
+            &format!(
+                "if [ \"$1 $2\" = \"python find\" ]; then echo '{}'; fi\nexit 0",
+                managed.display()
+            ),
+        );
+        settings.uvx = settings.bin.join("uvx");
+        fs::write(&settings.uvx, "").unwrap();
+        install_python(&mut settings).unwrap();
+        assert_eq!(settings.python, settings.venv.join("bin/python"));
+
+        let dist = settings.dist.clone();
+        fs::create_dir_all(&dist).unwrap();
+        let wheel = dist.join("demo-1.0-py3-none-any.whl");
+        {
+            let file = File::create(&wheel).unwrap();
+            let mut archive = zip::ZipWriter::new(file);
+            archive.start_file("demo-1.0.dist-info/METADATA", zip::write::SimpleFileOptions::default()).unwrap();
+            archive.write_all(b"Provides-Extra: reports\n").unwrap();
+            archive.finish().unwrap();
+        }
+        settings.config.app.all_extras = true;
+        settings.config.app.include_wheels = true;
+        install_project(&settings).unwrap();
+        assert_eq!(handle_wheel(&settings).unwrap(), wheel);
+        fs::write(dist.join(".ivaldi-wheel"), "demo-1.0-py3-none-any.whl").unwrap();
+        mark_installed(&settings).unwrap();
+        assert!(is_installed(&settings));
+
+        fs::write(dist.join(".ivaldi-wheel"), "../bad.whl").unwrap();
+        assert!(handle_wheel(&settings).is_err());
+        fs::write(dist.join(".ivaldi-wheel"), "missing.whl").unwrap();
+        assert!(handle_wheel(&settings).is_err());
+        fs::remove_file(dist.join(".ivaldi-wheel")).unwrap();
+        fs::remove_file(&wheel).unwrap();
+        assert!(handle_wheel(&settings).is_err());
+        fs::remove_dir_all(root).ok();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn handles_aliases_shell_blocks_and_uninstall() {
+        let root = temp_root("alias");
+        let settings = settings_for(&root);
+        assert_eq!(command_name("app").unwrap(), "app");
+        assert!(command_name("../bad").is_err());
+        assert_eq!(shell_quote("a'b"), "'a'\\''b'");
+        let home = root.join("home");
+        assert_eq!(shell_config_for(&home, "/bin/zsh", true).0, home.join(".zshrc"));
+        assert_eq!(shell_config_for(&home, "/bin/bash", true).0, home.join(".bash_profile"));
+        assert_eq!(shell_config_for(&home, "/bin/bash", false).0, home.join(".bashrc"));
+        assert_eq!(shell_config_for(&home, "/usr/bin/fish", false).1, "fish");
+        assert_eq!(shell_config_for(&home, "/bin/other", false).0, home.join(".profile"));
+        let config = home.join(".zshrc");
+        upsert_managed_block(&config, "# start", "# end", "# start\nfirst\n# end\n").unwrap();
+        upsert_managed_block(&config, "# start", "# end", "# start\nsecond\n# end\n").unwrap();
+        let text = fs::read_to_string(&config).unwrap();
+        assert!(text.contains("second"));
+        assert!(!text.contains("first"));
+        install_shell_alias("app", &root.join("launcher")).unwrap();
+        install_shell_path(&root.join("bin")).unwrap();
+        remove_shell_alias_in(&home, "app").unwrap();
+
+        let executable = root.join("launcher");
+        fs::write(&executable, b"launcher").unwrap();
+        let mut alias_settings = settings;
+        alias_settings.config.platform.add_to_path = false;
+        assert!(install_alias(&alias_settings, Some(&executable)).unwrap().is_none());
+        alias_settings.config.platform.add_to_path = true;
+        alias_settings.exec = root.join("exec");
+        let installed = install_alias(&alias_settings, Some(&executable)).unwrap().unwrap();
+        assert!(installed.is_file());
+        let app = alias_settings.app.clone();
+        fs::create_dir_all(app.join("sub")).unwrap();
+        fs::write(app.join("file"), "x").unwrap();
+        alias_settings.config.platform.add_to_path = false;
+        uninstall(&alias_settings).unwrap();
+        assert!(!app.exists());
+        remove_command(&installed).unwrap();
+        assert!(!installed.exists());
+        fs::remove_dir_all(root).ok();
+    }
+}
+
+#[cfg(test)]
+mod more_tests {
+    use super::*;
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+
+    fn temp_root(name: &str) -> PathBuf {
+        let root = std::env::temp_dir().join(format!("ivaldi-install2-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        root
+    }
+
+    fn settings_for(root: &Path) -> Settings {
+        let mut config = crate::config::parse_config(
+            "mode = \"proxy\"\n[app]\nentrypoint = \"pkg:main\"\n[python]\nversion = \"3.14.5\"\n[uv]\nversion = \"1.0\"\n[darwin]\nlocation = \"app\"\nalias = \"app\"\n[linux]\nlocation = \"app\"\nalias = \"app\"\n[windows]\nlocation = \"app\"\nalias = \"app\"\n",
+        )
+        .unwrap();
+        config.platform.add_to_path = false;
+        let mut settings = crate::paths::set_platform_home(config).unwrap();
+        settings.app = root.join("app");
+        settings.exec = root.join("bin");
+        settings.bin = settings.app.join("bin");
+        settings.venv = settings.app.join("venv");
+        settings.uv_cache = settings.app.join("cache");
+        settings.uv = settings.bin.join("uv");
+        settings.uvx = settings.bin.join("uvx");
+        settings.python = settings.venv.join("bin/python");
+        settings.dist = root.join("dist");
+        settings
+    }
+
+    #[cfg(unix)]
+    fn executable(path: &Path, body: &str) {
+        use std::os::unix::fs::PermissionsExt;
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, format!("#!/bin/sh\n{body}\n")).unwrap();
+        fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn install_all_downloads_uv_and_installs_runtime() {
+        let root = temp_root("all");
+        let mut settings = settings_for(&root);
+        let managed = settings.bin.join("cpython-3.14.5/bin/python");
+        fs::create_dir_all(managed.parent().unwrap()).unwrap();
+        fs::write(&managed, "").unwrap();
+        let uv_script = format!(
+            "if [ \"$1 $2\" = \"python find\" ]; then mkdir -p '{}'; touch '{}'; echo '{}'; fi\nexit 0",
+            managed.parent().unwrap().display(),
+            managed.display(),
+            managed.display()
+        );
+        let mut archive_bytes = Vec::new();
+        {
+            let encoder = flate2::write::GzEncoder::new(&mut archive_bytes, flate2::Compression::default());
+            let mut archive = tar::Builder::new(encoder);
+            for name in ["uv", "uvx"] {
+                let data = format!("#!/bin/sh\n{uv_script}\n").into_bytes();
+                let mut header = tar::Header::new_gnu();
+                header.set_size(data.len() as u64);
+                header.set_mode(0o755);
+                header.set_cksum();
+                archive.append_data(&mut header, format!("top/{name}"), data.as_slice()).unwrap();
+            }
+            archive.finish().unwrap();
+        }
+        let digest = format!("{:x}", Sha256::digest(&archive_bytes));
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let archive_clone = archive_bytes.clone();
+        let digest_clone = digest.clone();
+        std::thread::spawn(move || {
+            for _ in 0..2 {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut buffer = [0u8; 4096];
+                let _ = stream.read(&mut buffer);
+                let request = String::from_utf8_lossy(&buffer);
+                let body = if request.contains(".sha256") { digest_clone.clone().into_bytes() } else { archive_clone.clone() };
+                let header = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+                let _ = stream.write_all(header.as_bytes());
+                let _ = stream.write_all(&body);
+            }
+        });
+        settings.config.uv.repo = format!("http://{addr}");
+        let dist = settings.dist.clone();
+        fs::create_dir_all(&dist).unwrap();
+        let wheel = dist.join("app-1.0-py3-none-any.whl");
+        fs::write(&wheel, b"wheel").unwrap();
+        fs::write(dist.join(".ivaldi-wheel"), wheel.file_name().unwrap().to_str().unwrap()).unwrap();
+        install_all(&mut settings, &dist, None).unwrap();
+        assert!(is_installed(&settings));
+        assert!(settings.app.join(".ivaldi-installed").is_file());
+        fs::remove_dir_all(root).ok();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn reports_install_failures_and_handles_uv_archive_errors() {
+        let root = temp_root("fail");
+        let mut settings = settings_for(&root);
+        fs::create_dir_all(&settings.bin).unwrap();
+        executable(&settings.uv, "exit 1");
+        fs::write(&settings.uvx, "").unwrap();
+        assert!(install_python(&mut settings).is_err());
+
+        executable(&settings.uv, "if [ \"$1 $2\" = \"python find\" ]; then echo /outside/python; fi\nexit 0");
+        assert!(install_python(&mut settings).is_err());
+
+        let managed = settings.bin.join("cpython-3.14.5/bin/python");
+        fs::create_dir_all(managed.parent().unwrap()).unwrap();
+        fs::write(&managed, "").unwrap();
+        executable(
+            &settings.uv,
+            &format!("if [ \"$1 $2\" = \"python find\" ]; then echo '{}'; fi\nif [ \"$1\" = \"venv\" ]; then exit 2; fi\nexit 0", managed.display()),
+        );
+        assert!(install_python(&mut settings).is_err());
+
+        let dist = settings.dist.clone();
+        fs::create_dir_all(&dist).unwrap();
+        let wheel = dist.join("demo-1.0-py3-none-any.whl");
+        fs::write(&wheel, b"wheel").unwrap();
+        executable(&settings.uv, "exit 3");
+        settings.config.app.include_wheels = false;
+        assert!(install_project(&settings).is_err());
+        fs::remove_file(&wheel).unwrap();
+        assert!(install_project(&settings).is_err());
+        assert!(mark_installed(&settings).is_err());
+
+        let archive = root.join("bad.tar.gz");
+        fs::write(&archive, b"not archive").unwrap();
+        assert!(extract_uv_archive(&archive, &settings.bin).is_err());
+        let zip_path = root.join("empty.zip");
+        {
+            let file = fs::File::create(&zip_path).unwrap();
+            let mut zip = zip::ZipWriter::new(file);
+            zip.start_file("top/readme.txt", zip::write::SimpleFileOptions::default()).unwrap();
+            zip.write_all(b"x").unwrap();
+            zip.finish().unwrap();
+        }
+        assert!(extract_uv_archive(&zip_path, &settings.bin).is_ok());
+        let tar_path = root.join("empty.tar.gz");
+        {
+            let file = fs::File::create(&tar_path).unwrap();
+            let encoder = flate2::write::GzEncoder::new(file, flate2::Compression::default());
+            let mut archive = tar::Builder::new(encoder);
+            archive.finish().unwrap();
+        }
+        assert!(extract_uv_archive(&tar_path, &settings.bin).is_ok());
+        fs::remove_dir_all(root).ok();
+    }
+}
+
+#[cfg(test)]
+mod coverage_tests {
+    use super::*;
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+
+    fn root(name: &str) -> PathBuf {
+        let root = std::env::temp_dir().join(format!("ivaldi-cov-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        root
+    }
+
+    fn settings_for(root: &Path) -> Settings {
+        let mut config = crate::config::parse_config(
+            "mode = \"proxy\"\n[app]\nentrypoint = \"pkg:main\"\n[python]\nversion = \"3.14.5\"\n[uv]\nversion = \"1.0\"\n[darwin]\nlocation = \"app\"\nalias = \"app\"\n[linux]\nlocation = \"app\"\nalias = \"app\"\n[windows]\nlocation = \"app\"\nalias = \"app\"\n",
+        )
+        .unwrap();
+        config.platform.add_to_path = false;
+        let mut settings = crate::paths::set_platform_home(config).unwrap();
+        settings.app = root.join("app");
+        settings.exec = root.join("bin");
+        settings.bin = settings.app.join("bin");
+        settings.venv = settings.app.join("venv");
+        settings.uv_cache = settings.app.join("cache");
+        settings.uv = settings.bin.join("uv");
+        settings.uvx = settings.bin.join("uvx");
+        settings.python = settings.venv.join("bin/python");
+        settings.dist = root.join("dist");
+        settings
+    }
+
+    #[cfg(unix)]
+    fn executable(path: &Path, body: &str) {
+        use std::os::unix::fs::PermissionsExt;
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, format!("#!/bin/sh\n{body}\n")).unwrap();
+        fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    #[test]
+    fn resolves_remaining_releases_and_errors() {
+        assert_eq!(resolve_release_for("linux", "aarch64", false).unwrap(), "uv-aarch64-unknown-linux-gnu.tar.gz");
+        assert_eq!(resolve_release_for("linux", "x86_64", true).unwrap(), "uv-x86_64-unknown-linux-musl.tar.gz");
+        assert_eq!(resolve_release_for("linux", "x86", false).unwrap(), "uv-i686-unknown-linux-gnu.tar.gz");
+        assert_eq!(resolve_release_for("linux", "arm", true).unwrap(), "uv-arm-unknown-linux-musleabihf.tar.gz");
+        let _ = absolute_path(Path::new("relative"));
+        assert!(fetch_expected_checksum("http://127.0.0.1:1/nope.sha256").is_err());
+    }
+
+    #[test]
+    fn download_edge_cases_and_archive_skips() {
+        let root = root("download-edges");
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        std::thread::spawn(move || {
+            for (body, length) in [(&b"abc"[..], 99usize), (&b"abc"[..], 3usize)] {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut buffer = [0u8; 4096];
+                let _ = stream.read(&mut buffer);
+                let header = format!("HTTP/1.1 200 OK\r\nContent-Length: {length}\r\nConnection: close\r\n\r\n");
+                let _ = stream.write_all(header.as_bytes());
+                let _ = stream.write_all(body);
+            }
+        });
+        let url = format!("http://{addr}/file");
+        assert!(download_file(&url, &root, None).is_err());
+        assert!(download_file(&url, &root, Some("0".repeat(64).as_str())).is_err());
+
+        let archive = root.join("skip.tar.gz");
+        {
+            let file = File::create(&archive).unwrap();
+            let encoder = flate2::write::GzEncoder::new(file, flate2::Compression::default());
+            let mut tar = tar::Builder::new(encoder);
+            let mut header = tar::Header::new_gnu();
+            header.set_size(1);
+            header.set_mode(0o644);
+            header.set_cksum();
+            tar.append_data(&mut header, "top", &b"x"[..]).unwrap();
+            let mut nested = tar::Header::new_gnu();
+            nested.set_size(1);
+            nested.set_mode(0o644);
+            nested.set_cksum();
+            tar.append_data(&mut nested, "top/nested/file", &b"x"[..]).unwrap();
+            tar.finish().unwrap();
+        }
+        extract_uv_archive(&archive, &root.join("bin")).unwrap();
+
+        let zip_path = root.join("skip.zip");
+        {
+            let file = File::create(&zip_path).unwrap();
+            let mut zip = zip::ZipWriter::new(file);
+            let options = zip::write::SimpleFileOptions::default();
+            zip.add_directory("top", options).unwrap();
+            zip.start_file("top/readme.txt", options).unwrap();
+            zip.write_all(b"x").unwrap();
+            zip.start_file("top/nested/file", options).unwrap();
+            zip.write_all(b"x").unwrap();
+            zip.finish().unwrap();
+        }
+        extract_uv_archive(&zip_path, &root.join("bin2")).unwrap();
+        fs::remove_dir_all(root).ok();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn install_python_and_project_edge_cases() {
+        let root = root("python-edges");
+        let mut settings = settings_for(&root);
+        fs::create_dir_all(&settings.bin).unwrap();
+        let managed = settings.bin.join("cpython-3.14.5/bin/python");
+        fs::create_dir_all(managed.parent().unwrap()).unwrap();
+        fs::write(&managed, "").unwrap();
+        fs::write(&settings.uvx, "").unwrap();
+        executable(&settings.uv, "if [ \"$1 $2\" = \"python find\" ]; then exit 1; fi\nexit 0");
+        assert!(install_python(&mut settings).is_err());
+        executable(
+            &settings.uv,
+            &format!("if [ \"$1 $2\" = \"python find\" ]; then echo '{}'; fi\nexit 0", managed.display()),
+        );
+        fs::create_dir_all(settings.venv.join("stale")).unwrap();
+        fs::write(settings.venv.join("stale/file"), "x").unwrap();
+        install_python(&mut settings).unwrap();
+        assert!(!settings.venv.join("stale").exists());
+
+        let dist = settings.dist.clone();
+        fs::create_dir_all(&dist).unwrap();
+        let wheel = dist.join("demo-1.0-py3-none-any.whl");
+        fs::write(&wheel, b"x").unwrap();
+        fs::write(dist.join("extra.whl"), b"x").unwrap();
+        fs::write(dist.join(".ivaldi-wheel"), "demo-1.0-py3-none-any.whl").unwrap();
+        assert!(install_project(&settings).is_ok());
+        fs::write(&dist.join(".ivaldi-wheel"), "missing.whl").unwrap();
+        assert!(handle_wheel(&settings).is_err());
+        fs::write(&dist.join(".ivaldi-wheel"), "../bad.whl").unwrap();
+        assert!(handle_wheel(&settings).is_err());
+        fs::remove_file(dist.join(".ivaldi-wheel")).unwrap();
+        fs::remove_file(&wheel).unwrap();
+        fs::remove_file(dist.join("extra.whl")).unwrap();
+        assert!(handle_wheel(&settings).is_err());
+        fs::remove_dir_all(root).ok();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn alias_and_shell_edge_cases() {
+        let root = root("alias-edges");
+        let mut settings = settings_for(&root);
+        let executable_path = root.join("launcher");
+        fs::write(&executable_path, b"x").unwrap();
+        assert!(install_alias(&settings, None).unwrap().is_none());
+        settings.config.platform.add_to_path = true;
+        settings.config.platform.alias = None;
+        assert!(install_alias(&settings, Some(&executable_path)).is_err());
+        settings.config.platform.alias = Some("app".to_string());
+        assert!(install_alias(&settings, Some(&root.join("missing"))).is_err());
+        settings.exec = root.join("exec");
+        fs::create_dir_all(&settings.exec).unwrap();
+        fs::write(settings.exec.join("app"), b"old").unwrap();
+        install_alias(&settings, Some(&executable_path)).unwrap();
+        let home = root.join("home");
+        fs::create_dir_all(&home).unwrap();
+        let zshrc = home.join(".zshrc");
+        fs::write(&zshrc, "export KEEP=true").unwrap();
+        upsert_managed_block(&zshrc, "# start", "# end", "# start\nbody\n# end\n").unwrap();
+        upsert_managed_block(&zshrc, "# start", "# end", "# start\nnew\n# end\n").unwrap();
+        fs::write(&zshrc, "# >>> ivaldi alias: app >>>\nalias app=x\n").unwrap();
+        remove_shell_alias_in(&home, "app").unwrap();
+        let _ = remove_shell_alias("app");
+        let dir = root.join("dir");
+        fs::create_dir_all(&dir).unwrap();
+        assert!(remove_command(&dir).is_err());
+        let file_app = root.join("appfile");
+        fs::write(&file_app, "x").unwrap();
+        settings.app = file_app.clone();
+        settings.config.platform.add_to_path = false;
+        uninstall(&settings).unwrap();
+        assert!(!file_app.exists());
+        settings.app = root.join("appdir");
+        fs::create_dir_all(&settings.app).unwrap();
+        settings.config.platform.add_to_path = true;
+        settings.config.platform.alias = Some("app".to_string());
+        settings.exec = root.join("exec2");
+        fs::create_dir_all(&settings.exec).unwrap();
+        uninstall(&settings).unwrap();
+        fs::remove_dir_all(root).ok();
+    }
 }

@@ -147,7 +147,6 @@ mod tests {
 
 use serde::Serialize;
 use serde_json::{json, Map, Value};
-use std::collections::HashMap;
 
 #[derive(Debug, Serialize)]
 pub struct ParsedSettings {
@@ -502,8 +501,6 @@ pub fn extract_pyproject_config_json(pyproject: &Path, destination: &Path, schem
     Ok(true)
 }
 
-#[allow(dead_code)]
-fn _unused_map(_: HashMap<String, String>) {}
 
 #[cfg(test)]
 mod parsing_tests {
@@ -566,6 +563,96 @@ mod parsing_tests {
             std::fs::write(&path, content).unwrap();
             assert!(parse_settings_json(&path, "darwin").is_err());
         }
+        std::fs::remove_dir_all(dir).ok();
+    }
+}
+
+#[cfg(test)]
+mod more_parsing_tests {
+    use super::*;
+
+    fn root(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("ivaldi-settings-more-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn handles_defaults_and_field_type_errors() {
+        let dir = root("defaults");
+        let path = dir.join("ivaldi.toml");
+        let minimal = "[app]\nentrypoint=\"pkg:main\"\n[python]\nversion=\"3.14\"\n[darwin]\nlocation=\"app\"\nadd_to_path=false\n[linux]\nlocation=\"app\"\nadd_to_path=false\n[windows]\nlocation=\"app\"\nadd_to_path=false\n";
+        std::fs::write(&path, minimal).unwrap();
+        let value: Value = serde_json::from_str(&parse_settings_json(&path, "darwin").unwrap()).unwrap();
+        assert_eq!(value["mode"], "proxy");
+        assert_eq!(value["app"]["version"], "0.0.1");
+        assert_eq!(value["uv"]["version"], "latest");
+        assert_eq!(value["uv"]["repo"], "https://releases.astral.sh/github/uv/releases/download");
+        assert_eq!(value["platform"]["admin"], false);
+
+        for invalid in [
+            minimal.replace("entrypoint=\"pkg:main\"", "entrypoint=1"),
+            minimal.replace("entrypoint=\"pkg:main\"", "entrypoint=\"pkg:main\"\ninclude=\"x\""),
+            minimal.replace("entrypoint=\"pkg:main\"", "entrypoint=\"pkg:main\"\ninclude=[1]"),
+            minimal.replace("entrypoint=\"pkg:main\"", "entrypoint=\"pkg:main\"\nbuild={include_wheels=\"x\"}"),
+            minimal.replace("version=\"3.14\"", "version=\"3.14\"\ninstall_args=1"),
+            minimal.replace("location=\"app\"", "location=\"app\"\nadd_to_path=\"x\""),
+            minimal.replace("location=\"app\"", "location=\"app\"\nadmin=1"),
+            minimal.replace("location=\"app\"", "location=\"app\"\nadmin=\"bad\""),
+        ] {
+            std::fs::write(&path, invalid).unwrap();
+            assert!(parse_settings_json(&path, "darwin").is_err());
+        }
+        assert!(format_toml_value(&serde_json::json!({"a":1})).is_err());
+        assert!(format_toml_value(&serde_json::Value::Null).is_err());
+        assert!(platform_directories("Plan9", std::path::Path::new("/h"), "app", &std::collections::HashMap::new()).is_err());
+        assert!(extract_pyproject_config_json(&dir.join("missing.toml"), &dir.join("out.toml"), "url").unwrap() == false);
+        std::fs::remove_dir_all(dir).ok();
+    }
+}
+
+#[cfg(test)]
+mod final_coverage_tests {
+    use super::*;
+
+    #[test]
+    fn covers_platform_directory_defaults_and_toml_types() {
+        let env = std::collections::HashMap::new();
+        let windows = platform_directories("Windows", std::path::Path::new("/home/u"), "app", &env).unwrap();
+        assert!(windows["app"].as_str().unwrap().ends_with("AppData/Local/Programs/app"));
+        let linux = platform_directories("Linux", std::path::Path::new("/home/u"), "app", &env).unwrap();
+        assert!(linux["app"].as_str().unwrap().ends_with(".local/share/app"));
+        let dir = std::env::temp_dir().join(format!("ivaldi-settings-final-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let pyproject = dir.join("pyproject.toml");
+        std::fs::write(
+            &pyproject,
+            "[tool.ivaldi.app]\nentrypoint=\"pkg:main\"\ncount=2\nratio=1.5\nflag=true\nwhen=2024-01-01\nlist=[1,2]\n[tool.ivaldi.python]\nversion=\"3.14\"\n[tool.ivaldi.darwin]\nlocation=\"app\"\nadd_to_path=false\n[tool.ivaldi.linux]\nlocation=\"app\"\nadd_to_path=false\n[tool.ivaldi.windows]\nlocation=\"app\"\nadd_to_path=false\n",
+        )
+        .unwrap();
+        assert!(extract_pyproject_config_json(&pyproject, &dir.join("ivaldi.toml"), "url").unwrap());
+        let nontable = dir.join("nontable.toml");
+        std::fs::write(&nontable, "[tool]\nivaldi = 1\n").unwrap();
+        assert!(!extract_pyproject_config_json(&nontable, &dir.join("out.toml"), "url").unwrap());
+
+        let config = dir.join("config.toml");
+        let minimal = "[app]\nentrypoint=\"pkg:main\"\n[python]\nversion=\"3.14\"\n[darwin]\nlocation=\"app\"\nadd_to_path=false\nadmin=true\n[linux]\nlocation=\"app\"\nadd_to_path=false\nadmin=\"true\"\n[windows]\nlocation=\"app\"\nadd_to_path=false\nadmin=\"false\"\n";
+        std::fs::write(&config, minimal).unwrap();
+        let parsed: Value = serde_json::from_str(&parse_settings_json(&config, "darwin").unwrap()).unwrap();
+        assert_eq!(parsed["platform"]["admin"], true);
+        let parsed: Value = serde_json::from_str(&parse_settings_json(&config, "linux").unwrap()).unwrap();
+        assert_eq!(parsed["platform"]["admin"], true);
+        let parsed: Value = serde_json::from_str(&parse_settings_json(&config, "windows").unwrap()).unwrap();
+        assert_eq!(parsed["platform"]["admin"], false);
+        let run_admin = minimal.replace("admin=true", "admin=\"run\"");
+        std::fs::write(&config, run_admin).unwrap();
+        let parsed: Value = serde_json::from_str(&parse_settings_json(&config, "darwin").unwrap()).unwrap();
+        assert_eq!(parsed["platform"]["admin"], "run");
+        let missing_entry = minimal.replace("entrypoint=\"pkg:main\"", "");
+        std::fs::write(&config, missing_entry).unwrap();
+        assert!(parse_settings_json(&config, "darwin").is_err());
         std::fs::remove_dir_all(dir).ok();
     }
 }

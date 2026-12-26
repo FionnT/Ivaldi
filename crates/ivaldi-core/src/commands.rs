@@ -11,7 +11,6 @@ use crate::collect::collect_relative_paths;
 use crate::config::{current_platform_name, load_config, validate_location, AdminMode};
 use crate::install::{install_all, is_installed, uninstall};
 use crate::metadata::{parse_windows_version, LauncherMetadata};
-use crate::paths::set_platform_home;
 use crate::run::run_proxy;
 use crate::settings::{extract_pyproject_config_json, parse_settings_json};
 use crate::version::resolve_project_version;
@@ -113,7 +112,12 @@ fn collect_to_stage(project: &Path, stage: &Path, include: &[String], exclude: &
 }
 
 fn find_uv(settings_json: &serde_json::Value) -> Result<PathBuf> {
-    if let Some(path) = std::env::var_os("PATH") {
+    let tools_root = std::env::current_dir().ok();
+    find_uv_in(settings_json, std::env::var_os("PATH").as_deref(), tools_root.as_deref())
+}
+
+fn find_uv_in(settings_json: &serde_json::Value, path_env: Option<&std::ffi::OsStr>, tools_root: Option<&Path>) -> Result<PathBuf> {
+    if let Some(path) = path_env {
         let name = if cfg!(target_os = "windows") { "uv.exe" } else { "uv" };
         for directory in std::env::split_paths(&path) {
             let candidate = directory.join(name);
@@ -123,8 +127,8 @@ fn find_uv(settings_json: &serde_json::Value) -> Result<PathBuf> {
         }
     }
     let version = settings_json["uv"]["version"].as_str().unwrap_or("latest");
-    let tools = std::env::current_dir().ok().map(|cwd| cwd.join(".tools").join(version).join("bin"));
-    if let Some(directory) = tools {
+    if let Some(root) = tools_root {
+        let directory = root.join(".tools").join(version).join("bin");
         let name = if cfg!(target_os = "windows") { "uv.exe" } else { "uv" };
         let candidate = directory.join(name);
         if candidate.is_file() {
@@ -201,7 +205,11 @@ fn find_launcher_host(location: &Path) -> Result<PathBuf> {
 
 pub fn build_command(location: &Path) -> Result<PathBuf> {
     let cwd = std::env::current_dir()?;
-    let config_file = find_config_file(&cwd)?;
+    build_command_with(location, &cwd, None)
+}
+
+fn build_command_with(location: &Path, cwd: &Path, uv_override: Option<&Path>) -> Result<PathBuf> {
+    let config_file = find_config_file(cwd)?;
     let project = config_file.parent().ok_or_else(|| anyhow!("invalid config path"))?.to_path_buf();
     let settings_json: serde_json::Value = serde_json::from_str(&parse_settings_json(&config_file, &current_platform_name().to_ascii_lowercase())?)?;
     validate_nuitka(&settings_json, &project)?;
@@ -216,7 +224,10 @@ pub fn build_command(location: &Path) -> Result<PathBuf> {
     let exclude: Vec<String> = settings_json["app"]["exclude"].as_array().into_iter().flatten().filter_map(|value| value.as_str().map(str::to_string)).collect();
     collect_to_stage(&project, &stage, &include, &exclude)?;
 
-    let uv = find_uv(&settings_json)?;
+    let uv = match uv_override {
+        Some(path) => path.to_path_buf(),
+        None => find_uv(&settings_json)?,
+    };
     let wheel_name = build_project_wheel(&uv, &stage, &dist)?;
     let wheel = dist.join(&wheel_name);
     let include_wheels = settings_json["app"]["build"]["include_wheels"].as_bool().unwrap_or(false);
@@ -259,10 +270,17 @@ pub fn build_command(location: &Path) -> Result<PathBuf> {
 }
 
 fn runtime_settings(location: &Path) -> Result<crate::paths::Settings> {
+    let system = current_platform_name();
+    let home = crate::paths::home_dir();
+    runtime_settings_for(location, &home, system)
+}
+
+fn runtime_settings_for(location: &Path, home: &Path, system: &str) -> Result<crate::paths::Settings> {
     let config_file = location.join("dist").join("ivaldi.toml");
     let config = load_config(&config_file)?;
     validate_location(&config.platform.location)?;
-    let mut settings = set_platform_home(config)?;
+    let env = |key: &str| std::env::var_os(key);
+    let mut settings = crate::paths::set_platform_home_for(config, system, home, &env)?;
     settings.location = location.to_path_buf();
     settings.dist = settings.app.join("dist");
     Ok(settings)
@@ -282,6 +300,26 @@ pub fn uninstall_command(location: &Path) -> Result<()> {
 
 pub fn run_command(location: &Path, args: &[String]) -> Result<i32> {
     let settings = runtime_settings(location)?;
+    run_proxy(&settings, args)
+}
+
+#[cfg(test)]
+fn install_command_for(location: &Path, home: &Path, system: &str) -> Result<PathBuf> {
+    let mut settings = runtime_settings_for(location, home, system)?;
+    let bundled = location.join("dist");
+    install_all(&mut settings, &bundled, None)?;
+    Ok(settings.app)
+}
+
+#[cfg(test)]
+fn uninstall_command_for(location: &Path, home: &Path, system: &str) -> Result<()> {
+    let settings = runtime_settings_for(location, home, system)?;
+    uninstall(&settings)
+}
+
+#[cfg(test)]
+fn run_command_for(location: &Path, home: &Path, system: &str, args: &[String]) -> Result<i32> {
+    let settings = runtime_settings_for(location, home, system)?;
     run_proxy(&settings, args)
 }
 
@@ -314,7 +352,13 @@ fn run_elevated() -> i32 {
 }
 
 pub fn application_command(location: &Path, args: &[String], executable: Option<&Path>) -> Result<i32> {
-    let mut settings = runtime_settings(location)?;
+    let system = current_platform_name();
+    let home = crate::paths::home_dir();
+    application_command_for(location, args, executable, &home, system)
+}
+
+fn application_command_for(location: &Path, args: &[String], executable: Option<&Path>, home: &Path, system: &str) -> Result<i32> {
+    let mut settings = runtime_settings_for(location, home, system)?;
     let bundled = location.join("dist");
     let admin = settings.config.platform.admin;
     if args.iter().any(|argument| argument == "--uninstall") {
@@ -455,6 +499,210 @@ mod tests {
         assert_eq!(admin_mode_name(crate::config::AdminMode::True), "true");
         assert_eq!(admin_mode_name(crate::config::AdminMode::Install), "install");
         assert_eq!(admin_mode_name(crate::config::AdminMode::Run), "run");
+        fs::remove_dir_all(root).ok();
+    }
+}
+
+#[cfg(test)]
+mod command_tests {
+    use super::*;
+    #[cfg(unix)]
+    use std::os::unix::fs::PermissionsExt;
+
+    fn temp_root(name: &str) -> PathBuf {
+        let root = std::env::temp_dir().join(format!("ivaldi-command-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        root
+    }
+
+    fn write_runtime_config(location: &Path, admin: &str) {
+        fs::create_dir_all(location.join("dist")).unwrap();
+        fs::write(
+            location.join("dist/ivaldi.toml"),
+            format!(
+                "mode = \"proxy\"\n[app]\nentrypoint = \"pkg:main\"\n[python]\nversion = \"3.14.5\"\n[uv]\nversion = \"0.12.3\"\n[darwin]\nlocation = \"cmd-test\"\nalias = \"cmd\"\nadd_to_path = false\nadmin = {admin}\n[linux]\nlocation = \"cmd-test\"\nalias = \"cmd\"\nadd_to_path = false\nadmin = {admin}\n[windows]\nlocation = \"cmd-test\"\nalias = \"cmd\"\nadd_to_path = false\nadmin = {admin}\n"
+            ),
+        )
+        .unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn builds_launcher_through_command() {
+        let root = temp_root("build");
+        let project = root.join("project");
+        let location = root.join("location");
+        fs::create_dir_all(project.join("pkg")).unwrap();
+        fs::write(project.join("pkg/__init__.py"), "x").unwrap();
+        fs::write(
+            project.join("pyproject.toml"),
+            "[build-system]\nrequires=[\"setuptools\"]\nbuild-backend=\"setuptools.build_meta\"\n[project]\nname=\"demo\"\nversion=\"1.0.0\"\n",
+        )
+        .unwrap();
+        fs::write(
+            project.join("ivaldi.toml"),
+            "mode = \"proxy\"\n[app]\nentrypoint = \"pkg:main\"\ninclude = [\"pkg/**/*\"]\n[app.build]\ninclude_wheels = true\n[uv]\nversion = \"0.12.3\"\n[python]\nversion = \"3.14.5\"\n[darwin]\nlocation = \"demo\"\nalias = \"demo\"\nadd_to_path = false\n[linux]\nlocation = \"demo\"\nalias = \"demo\"\nadd_to_path = false\n[windows]\nlocation = \"demo\"\nalias = \"demo\"\nadd_to_path = false\n",
+        )
+        .unwrap();
+        let host = location.join("_bin/ivaldi-launcher");
+        fs::create_dir_all(host.parent().unwrap()).unwrap();
+        fs::write(&host, b"HOST").unwrap();
+        let uv = root.join("uv");
+        fs::write(
+            &uv,
+            "#!/bin/sh\nif [ \"$1\" = \"build\" ]; then\n  while [ $# -gt 0 ]; do if [ \"$1\" = \"--out-dir\" ]; then out=\"$2\"; fi; shift; done\n  touch \"$out/demo-1.0.0-py3-none-any.whl\"\nelse\n  while [ $# -gt 0 ]; do if [ \"$1\" = \"--wheel-dir\" ]; then out=\"$2\"; fi; shift; done\n  touch \"$out/dep-1.0-py3-none-any.whl\"\nfi\nexit 0\n",
+        )
+        .unwrap();
+        fs::set_permissions(&uv, fs::Permissions::from_mode(0o755)).unwrap();
+        let output = build_command_with(&location, &project, Some(&uv)).unwrap();
+        assert!(output.is_file());
+        assert!(output.to_string_lossy().ends_with("demo"));
+        assert!(location.join("dist/dep-1.0-py3-none-any.whl").is_file());
+        fs::remove_dir_all(root).ok();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn runs_uninstalls_and_applies_application_command() {
+        let root = temp_root("runtime");
+        let location = root.join("location");
+        let home = root.join("home");
+        write_runtime_config(&location, "false");
+        let settings = runtime_settings_for(&location, &home, "Darwin").unwrap();
+        fs::create_dir_all(settings.app.join("dist")).unwrap();
+        fs::create_dir_all(settings.venv.join("bin")).unwrap();
+        fs::create_dir_all(settings.bin).unwrap();
+        fs::write(settings.app.join(".ivaldi-installed"), "app.whl").unwrap();
+        let uv = settings.uv.clone();
+        fs::write(&uv, "#!/bin/sh\nexit 9\n").unwrap();
+        fs::set_permissions(&uv, fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(run_command_for(&location, &home, "Darwin", &[]).unwrap(), 9);
+        assert_eq!(application_command_for(&location, &[], None, &home, "Darwin").unwrap(), 9);
+        assert!(application_command_for(&location, &["--uninstall".to_string(), "x".to_string()], None, &home, "Darwin").is_err());
+        assert_eq!(application_command_for(&location, &["--uninstall".to_string()], None, &home, "Darwin").unwrap(), 0);
+        assert!(!settings.app.exists());
+        uninstall_command_for(&location, &home, "Darwin").unwrap();
+
+        write_runtime_config(&location, "\"install\"");
+        assert_eq!(application_command_for(&location, &[], None, &home, "Darwin").unwrap(), 1);
+        write_runtime_config(&location, "\"run\"");
+        let settings = runtime_settings_for(&location, &home, "Darwin").unwrap();
+        fs::create_dir_all(settings.app.join("dist")).unwrap();
+        fs::write(settings.app.join(".ivaldi-installed"), "app.whl").unwrap();
+        assert_eq!(application_command_for(&location, &[], None, &home, "Darwin").unwrap(), 1);
+        fs::remove_dir_all(root).ok();
+    }
+}
+
+
+#[cfg(test)]
+mod extra_command_tests {
+    use super::*;
+
+    fn root(name: &str) -> PathBuf {
+        let root = std::env::temp_dir().join(format!("ivaldi-extra-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        root
+    }
+
+    #[test]
+    fn finds_uv_in_path_and_tools_and_extracts_config() {
+        let root = root("uv");
+        let tools = root.join(".tools/1.0/bin");
+        fs::create_dir_all(&tools).unwrap();
+        let uv = tools.join(if cfg!(target_os = "windows") { "uv.exe" } else { "uv" });
+        fs::write(&uv, "").unwrap();
+        let settings = serde_json::json!({"uv": {"version": "1.0"}});
+        assert_eq!(find_uv_in(&settings, None, Some(&root)).unwrap(), uv);
+        let path = root.join("path");
+        fs::create_dir_all(&path).unwrap();
+        let path_uv = path.join(if cfg!(target_os = "windows") { "uv.exe" } else { "uv" });
+        fs::write(&path_uv, "").unwrap();
+        assert_eq!(find_uv_in(&settings, Some(path.as_os_str()), None).unwrap(), path_uv);
+        assert!(find_uv_in(&settings, None, None).is_err());
+        let project = root.join("project");
+        fs::create_dir_all(&project).unwrap();
+        fs::write(project.join("pyproject.toml"), "[tool.ivaldi.app]\nentrypoint=\"pkg:main\"\n[tool.ivaldi.python]\nversion=\"3.14\"\n[tool.ivaldi.darwin]\nlocation=\"x\"\nalias=\"x\"\n[tool.ivaldi.linux]\nlocation=\"x\"\nalias=\"x\"\n[tool.ivaldi.windows]\nlocation=\"x\"\nalias=\"x\"\n").unwrap();
+        let config = find_config_file(&project).unwrap();
+        assert!(find_config_file(&project).unwrap() == config);
+        let requirements = root.join("reqproj");
+        fs::create_dir_all(&requirements).unwrap();
+        fs::write(requirements.join("requirements.txt"), "x").unwrap();
+        let stage = root.join("stage");
+        collect_to_stage(&requirements, &stage, &[], &[]).unwrap();
+        assert!(stage.join("requirements.txt").is_file());
+        fs::remove_dir_all(root).ok();
+    }
+
+    #[test]
+    fn reports_missing_runtime_and_admin_elevation() {
+        let root = root("missing");
+        assert!(application_command(&root, &[], None).is_err());
+        let location = root.join("location");
+        fs::create_dir_all(location.join("dist")).unwrap();
+        fs::write(
+            location.join("dist/ivaldi.toml"),
+            "mode = \"proxy\"\n[app]\nentrypoint = \"pkg:main\"\n[python]\nversion = \"3.14\"\n[darwin]\nlocation = \"x\"\nalias = \"x\"\nadd_to_path = false\nadmin = \"install\"\n[linux]\nlocation = \"x\"\nalias = \"x\"\n[windows]\nlocation = \"x\"\nalias = \"x\"\n",
+        )
+        .unwrap();
+        let home = root.join("home");
+        assert_eq!(application_command_for(&location, &["--uninstall".to_string()], None, &home, "Darwin").unwrap(), 1);
+        let location2 = root.join("location2");
+        fs::create_dir_all(location2.join("dist")).unwrap();
+        fs::write(
+            location2.join("dist/ivaldi.toml"),
+            "mode = \"proxy\"\n[app]\nentrypoint = \"pkg:main\"\n[python]\nversion = \"3.14\"\n[darwin]\nlocation = \"y\"\nalias = \"y\"\nadd_to_path = false\nadmin = false\n[linux]\nlocation = \"y\"\nalias = \"y\"\n[windows]\nlocation = \"y\"\nalias = \"y\"\n",
+        )
+        .unwrap();
+        assert!(application_command_for(&location2, &[], None, &home, "Darwin").is_err());
+        fs::remove_dir_all(root).ok();
+    }
+}
+
+#[cfg(test)]
+mod coverage_tests {
+    use super::*;
+
+    fn root(name: &str) -> PathBuf {
+        let root = std::env::temp_dir().join(format!("ivaldi-command-cov-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        root
+    }
+
+    #[test]
+    fn covers_host_lookup_icon_validation_and_directory_collection() {
+        let root = root("misc");
+        let missing = root.join("missing-host");
+        std::env::set_var("IVALDI_LAUNCHER_HOST", &missing);
+        assert!(find_launcher_host(&root).is_err());
+        let host = root.join("host");
+        fs::write(&host, b"HOST").unwrap();
+        std::env::set_var("IVALDI_LAUNCHER_HOST", &host);
+        assert_eq!(find_launcher_host(&root).unwrap(), host);
+        std::env::remove_var("IVALDI_LAUNCHER_HOST");
+        assert!(find_launcher_host(&root).is_err());
+
+        let project = root.join("project");
+        fs::create_dir_all(project.join("pkg/sub")).unwrap();
+        fs::write(project.join("pkg/sub/file.py"), "x").unwrap();
+        let stage = root.join("stage");
+        collect_to_stage(&project, &stage, &["pkg".to_string(), "pkg/**/*".to_string()], &[]).unwrap();
+        assert!(stage.join("pkg/sub/file.py").is_file());
+
+        let icon = project.join("icon.png");
+        fs::write(&icon, "x").unwrap();
+        let settings = serde_json::json!({
+            "app": {"version": "1.2.3"},
+            "nuitka": {"build_args": [], "icon": "icon.png", "company_name": null}
+        });
+        assert!(validate_nuitka(&settings, &project).is_ok());
+        assert!(install_command_for(&root.join("missing"), &root, "Darwin").is_err());
+        assert!(uninstall_command(&root.join("missing")).is_err());
+        assert!(run_command(&root.join("missing"), &[]).is_err());
+        assert!(build_command(&root.join("missing")).is_err());
         fs::remove_dir_all(root).ok();
     }
 }

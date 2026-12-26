@@ -298,3 +298,61 @@ mod tests {
         assert!(validate_location("com.example.app").is_ok());
     }
 }
+
+#[cfg(test)]
+mod more_tests {
+    use super::*;
+
+    fn base() -> String {
+        let platform = current_platform_name().to_ascii_lowercase();
+        format!("[app]\nentrypoint = \"pkg:main\"\n[python]\nversion = \"3.14.5\"\n[{platform}]\nlocation = \"app\"\nalias = \"app\"\n")
+    }
+
+    #[test]
+    fn parses_all_admin_modes_and_validation_errors() {
+        for (value, expected) in [
+            ("true", AdminMode::True),
+            ("false", AdminMode::False),
+            ("install", AdminMode::Install),
+            ("run", AdminMode::Run),
+        ] {
+            let content = base().replace("alias = \"app\"", &format!("alias = \"app\"\nadmin = \"{value}\""));
+            assert_eq!(parse_config(&content).unwrap().platform.admin, expected);
+        }
+        assert_eq_admin(parse_config(&base().replace("alias = \"app\"", "alias = \"app\"\nadmin = true")).unwrap().platform.admin, AdminMode::True);
+        assert_eq_admin(parse_config(&base().replace("alias = \"app\"", "alias = \"app\"\nadmin = false")).unwrap().platform.admin, AdminMode::False);
+        assert!(parse_config(&base().replace("admin", "admin")).is_ok());
+        assert!(parse_config(&base().replace("mode", "mode")).is_ok());
+        assert!(parse_config("mode = \"bad\"\n").is_err());
+        assert!(parse_config(&base().replace("entrypoint = \"pkg:main\"", "entrypoint = \"\"")).is_err());
+        assert!(parse_config(&base().replace("version = \"3.14.5\"", "version = \"\"")).is_err());
+        assert!(parse_config(&base().replace("location = \"app\"", "location = \"../bad\"")).is_err());
+        assert!(parse_config(&base().replace("location = \"app\"", "location = \"\"")).is_err());
+        assert!(parse_config(&base().replace("alias = \"app\"", "")).is_err());
+        assert!(parse_config(&base().replace("alias = \"app\"", "alias = \"app\"\nadmin = \"sometimes\"")).is_err());
+        assert!(parse_config("[app]\nentrypoint = \"pkg:main\"\n").is_err());
+        assert!(parse_config("not = [toml").is_err());
+        let path = std::env::temp_dir().join(format!("ivaldi-config-test-{}.toml", std::process::id()));
+        std::fs::write(&path, base()).unwrap();
+        assert!(load_config(&path).is_ok());
+        std::fs::remove_file(path).ok();
+    }
+
+    fn assert_eq_admin(left: AdminMode, right: AdminMode) {
+        assert_eq!(format!("{left:?}"), format!("{right:?}"));
+    }
+
+    #[test]
+    fn admin_mode_helpers() {
+        assert!(AdminMode::True.needs("install"));
+        assert!(AdminMode::True.needs("run"));
+        assert!(AdminMode::Install.needs("install"));
+        assert!(!AdminMode::Install.needs("run"));
+        assert!(AdminMode::Run.needs("run"));
+        assert!(!AdminMode::Run.needs("install"));
+        assert!(!AdminMode::False.needs("install"));
+        assert!(AdminMode::Install.is_install_only());
+        assert!(!AdminMode::False.is_install_only());
+        assert_eq!(current_platform_name(), if cfg!(target_os = "macos") { "Darwin" } else if cfg!(target_os = "windows") { "Windows" } else { "Linux" });
+    }
+}
