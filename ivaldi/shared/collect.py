@@ -1,3 +1,4 @@
+import importlib
 import logging
 import shutil
 from pathlib import Path
@@ -5,6 +6,11 @@ from pathlib import Path
 from ivaldi.types.settings import Settings, require
 
 logger = logging.getLogger(__name__)
+
+try:
+    _rust_core = importlib.import_module("ivaldi._ivaldi")
+except ImportError:
+    _rust_core = None
 
 
 def _rule_specificity(rule: str) -> tuple[int, int, int]:
@@ -91,8 +97,12 @@ def ensure_required_files(collected: list[Path], project: Path) -> list[Path]:
 def collect(settings: Settings) -> list[Path]:
     project = settings.dirs.project
 
-    exclusion_rules, include_rules_by_item = build_rules(settings)
-    collected = collect_files_to_include(exclusion_rules, include_rules_by_item, project)
+    if _rust_core is not None and hasattr(settings, "app"):
+        relatives = _rust_core.collect_files(str(project), list(settings.app.include), list(settings.app.exclude))
+        collected = [project / relative for relative in relatives]
+    else:
+        exclusion_rules, include_rules_by_item = build_rules(settings)
+        collected = collect_files_to_include(exclusion_rules, include_rules_by_item, project)
     collected = ensure_required_files(collected, project)
 
     stage = require(settings.dirs.stage, "dirs.stage")

@@ -248,7 +248,7 @@ def collect_native_metadata(settings: Settings) -> dict[str, object]:
             icon = settings.dirs.project / icon
         metadata["icon"] = str(icon.resolve())
     if hasattr(settings, "app") and getattr(settings.app, "version", None):
-        metadata["version"] = settings.app.version
+        metadata["version"] = get_project_version(settings)
     return metadata
 
 

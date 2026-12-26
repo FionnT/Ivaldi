@@ -33,6 +33,12 @@ pub fn assemble_launcher(host: &Path, dist: &Path, output: &Path, metadata_json:
         let mut target = File::create(&temporary)?;
         let mut source = File::open(host)?;
         std::io::copy(&mut source, &mut target)?;
+        target.flush()?;
+    }
+    let metadata = crate::metadata::LauncherMetadata::from_json(metadata_json)?;
+    crate::metadata::apply_native_metadata(&temporary, &metadata)?;
+    {
+        let mut target = std::fs::OpenOptions::new().append(true).open(&temporary)?;
         target.write_all(&payload)?;
         target.write_all(&footer)?;
         target.flush()?;

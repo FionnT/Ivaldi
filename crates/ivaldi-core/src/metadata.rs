@@ -1,0 +1,140 @@
+use anyhow::{bail, Context, Result};
+use serde::Deserialize;
+use std::path::Path;
+
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct LauncherMetadata {
+    pub company_name: Option<String>,
+    pub product_name: Option<String>,
+    pub file_description: Option<String>,
+    pub icon: Option<String>,
+    pub version: Option<String>,
+}
+
+impl LauncherMetadata {
+    pub fn from_json(json: Option<&str>) -> Result<Self> {
+        match json {
+            Some(json) if !json.trim().is_empty() => Ok(serde_json::from_str(json)?),
+            _ => Ok(Self::default()),
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.company_name.is_none()
+            && self.product_name.is_none()
+            && self.file_description.is_none()
+            && self.icon.is_none()
+            && self.version.is_none()
+    }
+}
+
+pub fn apply_native_metadata(path: &Path, metadata: &LauncherMetadata) -> Result<()> {
+    if metadata.is_empty() {
+        return Ok(());
+    }
+    let mut bytes = [0u8; 2];
+    let file = std::fs::File::open(path)?;
+    use std::io::Read;
+    let mut file = file;
+    if file.read_exact(&mut bytes).is_err() || &bytes != b"MZ" {
+        return Ok(());
+    }
+    apply_pe_metadata(path, metadata)
+}
+
+fn apply_pe_metadata(path: &Path, metadata: &LauncherMetadata) -> Result<()> {
+    let mut image = editpe::Image::parse_file(path).with_context(|| format!("could not parse PE image {}", path.display()))?;
+    let mut resources = image.resource_directory().cloned().unwrap_or_default();
+
+    if metadata.company_name.is_some() || metadata.product_name.is_some() || metadata.file_description.is_some() || metadata.version.is_some() {
+        let mut info = resources.get_version_info().ok().flatten().unwrap_or_default();
+        if let Some(version) = metadata.version.as_deref() {
+            let parts = parse_windows_version(version)?;
+            info.info.file_version = editpe::types::VersionU32 {
+                major: ((parts[0] as u32) << 16) | parts[1] as u32,
+                minor: ((parts[2] as u32) << 16) | parts[3] as u32,
+            };
+            info.info.product_version = info.info.file_version;
+        }
+        if info.strings.is_empty() {
+            info.strings.push(editpe::VersionStringTable {
+                key: "040904b0".to_string(),
+                strings: Default::default(),
+            });
+        }
+        let table = &mut info.strings[0];
+        if let Some(value) = &metadata.company_name {
+            table.strings.insert("CompanyName".to_string(), value.clone());
+        }
+        if let Some(value) = &metadata.product_name {
+            table.strings.insert("ProductName".to_string(), value.clone());
+        }
+        if let Some(value) = &metadata.file_description {
+            table.strings.insert("FileDescription".to_string(), value.clone());
+        }
+        if let Some(version) = &metadata.version {
+            table.strings.insert("FileVersion".to_string(), version.clone());
+            table.strings.insert("ProductVersion".to_string(), version.clone());
+        }
+        if info.vars.is_empty() {
+            info.vars.push(editpe::types::VersionU16 { major: 0x0409, minor: 0x04b0 });
+        }
+        resources.set_version_info(&info).context("could not write PE version info")?;
+    }
+
+    if let Some(icon) = &metadata.icon {
+        let icon_path = Path::new(icon);
+        if !icon_path.is_file() {
+            bail!("configured icon does not exist: {}", icon_path.display());
+        }
+        resources
+            .set_main_icon_file(icon_path.to_str().context("icon path is not valid UTF-8")?)
+            .with_context(|| format!("could not apply icon {}", icon_path.display()))?;
+    }
+
+    image.set_resource_directory(resources).context("could not update PE resources")?;
+    image.write_file(path).with_context(|| format!("could not write PE image {}", path.display()))?;
+    Ok(())
+}
+
+pub fn parse_windows_version(version: &str) -> Result<[u16; 4]> {
+    let parts: Vec<&str> = version.split('.').collect();
+    if parts.is_empty() || parts.len() > 4 {
+        bail!("The application version must contain one to four numbers between 0 and 65535 for Windows builds");
+    }
+    let mut result = [0u16; 4];
+    for (index, part) in parts.iter().enumerate() {
+        if part.is_empty() || !part.chars().all(|character| character.is_ascii_digit()) {
+            bail!("The application version must contain one to four numbers between 0 and 65535 for Windows builds");
+        }
+        let value: u32 = part.parse().map_err(|_| anyhow::Error::msg("The application version must contain one to four numbers between 0 and 65535 for Windows builds"))?;
+        if value > 65535 {
+            bail!("The application version must contain one to four numbers between 0 and 65535 for Windows builds");
+        }
+        result[index] = value as u16;
+    }
+    Ok(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_windows_versions() {
+        assert_eq!(parse_windows_version("1.2.3.4").unwrap(), [1, 2, 3, 4]);
+        assert_eq!(parse_windows_version("2").unwrap(), [2, 0, 0, 0]);
+        assert!(parse_windows_version("1.2.3.4.5").is_err());
+        assert!(parse_windows_version("1.2.beta").is_err());
+        assert!(parse_windows_version("1.2.65536").is_err());
+    }
+
+    #[test]
+    fn ignores_non_pe_files() {
+        let path = std::env::temp_dir().join(format!("ivaldi-metadata-test-{}", std::process::id()));
+        std::fs::write(&path, b"not a pe").unwrap();
+        apply_native_metadata(&path, &LauncherMetadata { product_name: Some("Demo".to_string()), ..Default::default() }).unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"not a pe");
+        std::fs::remove_file(path).ok();
+    }
+}

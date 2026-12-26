@@ -5,6 +5,7 @@ use pyo3::types::{PyDict, PyList};
 use std::path::Path;
 
 use ivaldi_core::assemble::assemble_launcher as core_assemble_launcher;
+use ivaldi_core::collect::collect_relative_paths;
 use ivaldi_core::config::{load_config, validate_location as core_validate_location, AdminMode};
 use ivaldi_core::install::{install_all as core_install_all, is_installed as core_is_installed, uninstall as core_uninstall};
 use ivaldi_core::paths::set_platform_home;
@@ -100,6 +101,11 @@ fn uninstall(config_path: &str) -> PyResult<()> {
 #[pyfunction]
 fn project_version(project: &str, dist: &str, fallback: &str) -> PyResult<(String, bool)> {
     resolve_project_version(Path::new(project), Path::new(dist), fallback).map_err(to_py_error)
+}
+
+#[pyfunction]
+fn collect_files(project: &str, include: Vec<String>, exclude: Vec<String>) -> PyResult<Vec<String>> {
+    collect_relative_paths(Path::new(project), &include, &exclude).map_err(to_py_error)
 }
 
 #[pyfunction]
@@ -259,6 +265,7 @@ fn _ivaldi(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(install_runtime, m)?)?;
     m.add_function(wrap_pyfunction!(uninstall, m)?)?;
     m.add_function(wrap_pyfunction!(project_version, m)?)?;
+    m.add_function(wrap_pyfunction!(collect_files, m)?)?;
     m.add_function(wrap_pyfunction!(version, m)?)?;
     m.add_function(wrap_pyfunction!(main, m)?)?;
     m.add_function(wrap_pyfunction!(build, m)?)?;
