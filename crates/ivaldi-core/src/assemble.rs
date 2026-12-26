@@ -22,7 +22,7 @@ pub fn assemble_launcher(host: &Path, dist: &Path, output: &Path, metadata_json:
     footer.extend_from_slice(PAYLOAD_MAGIC);
 
     if let Some(parent) = output.parent() {
-        fs::create_dir_all(parent)?;
+        fs::create_dir_all(parent).with_context(|| format!("could not create output directory {}", parent.display()))?;
     }
     let temporary = output.with_file_name(format!(
         ".{}.tmp-{}",
@@ -30,15 +30,15 @@ pub fn assemble_launcher(host: &Path, dist: &Path, output: &Path, metadata_json:
         std::process::id()
     ));
     {
-        let mut target = File::create(&temporary)?;
-        let mut source = File::open(host)?;
+        let mut target = File::create(&temporary).with_context(|| format!("could not create temporary launcher {}", temporary.display()))?;
+        let mut source = File::open(host).with_context(|| format!("could not open host {}", host.display()))?;
         std::io::copy(&mut source, &mut target)?;
         target.flush()?;
     }
     let metadata = crate::metadata::LauncherMetadata::from_json(metadata_json)?;
     crate::metadata::apply_native_metadata(&temporary, &metadata)?;
     {
-        let mut target = std::fs::OpenOptions::new().append(true).open(&temporary)?;
+        let mut target = std::fs::OpenOptions::new().append(true).open(&temporary).with_context(|| format!("could not append to {}", temporary.display()))?;
         target.write_all(&payload)?;
         target.write_all(&footer)?;
         target.flush()?;
@@ -60,12 +60,12 @@ pub fn create_payload_archive(dist: &Path, metadata_json: Option<&str>) -> Resul
     let encoder = GzBuilder::new().mtime(0).write(Vec::new(), Compression::default());
     let mut builder = tar::Builder::new(encoder);
     let mut entries = Vec::new();
-    collect_entries(dist, &mut entries)?;
+    collect_entries(dist, dist, &mut entries)?;
     entries.sort();
     for relative in entries {
         let path = dist.join(&relative);
         let arcname = PathBuf::from("dist").join(&relative);
-        let metadata = fs::symlink_metadata(&path)?;
+        let metadata = fs::symlink_metadata(&path).with_context(|| format!("missing entry {}", path.display()))?;
         if metadata.is_dir() {
             let mut header = tar::Header::new_gnu();
             header.set_entry_type(tar::EntryType::Directory);
@@ -109,18 +109,45 @@ pub fn create_payload_archive(dist: &Path, metadata_json: Option<&str>) -> Resul
     Ok(encoder.finish()?)
 }
 
-fn collect_entries(root: &Path, output: &mut Vec<PathBuf>) -> Result<()> {
-    for entry in fs::read_dir(root)? {
+fn collect_entries(root: &Path, directory: &Path, output: &mut Vec<PathBuf>) -> Result<()> {
+    for entry in fs::read_dir(directory)? {
         let entry = entry?;
         let path = entry.path();
         let relative = path.strip_prefix(root)?.to_path_buf();
         let file_type = entry.file_type()?;
         if file_type.is_dir() {
             output.push(relative);
-            collect_entries(&path, output)?;
+            collect_entries(root, &path, output)?;
         } else {
             output.push(relative);
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::payload::{read_payload_info, PAYLOAD_MAGIC};
+
+    #[test]
+    fn assembles_and_verifies_payload_with_metadata() {
+        let root = std::env::temp_dir().join(format!("ivaldi-assemble-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("dist/sub")).unwrap();
+        fs::write(root.join("dist/ivaldi.toml"), "[app]\n").unwrap();
+        fs::write(root.join("dist/sub/file.txt"), "data").unwrap();
+        let host = root.join("host");
+        fs::write(&host, b"HOST").unwrap();
+        let output = root.join("out/launcher");
+        assemble_launcher(&host, &root.join("dist"), &output, Some("{\"product_name\":\"Demo\"}")).unwrap_or_else(|e| panic!("{e:#?}"));
+        let bytes = fs::read(&output).unwrap();
+        assert!(bytes.starts_with(b"HOST"));
+        let info = read_payload_info(&output).unwrap();
+        assert_eq!(info.payload_len as usize, bytes.len() - 4 - 56);
+        assert_eq!(&bytes[bytes.len() - 16..], PAYLOAD_MAGIC);
+        assert!(assemble_launcher(&root.join("missing"), &root.join("dist"), &output, None).is_err());
+        assert!(assemble_launcher(&host, &root.join("missing"), &output, None).is_err());
+        fs::remove_dir_all(root).ok();
+    }
 }

@@ -182,3 +182,62 @@ mod tests {
         fs::remove_dir_all(dir).ok();
     }
 }
+
+#[cfg(test)]
+mod error_tests {
+    use super::*;
+    use std::io::Write;
+
+    fn temp(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("ivaldi-payload-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn rejects_invalid_footer_variants() {
+        let root = temp("footer");
+        let file = root.join("bad");
+        let mut data = b"host".to_vec();
+        data.extend_from_slice(&(999u64).to_le_bytes());
+        data.extend_from_slice(&[0u8; 32]);
+        data.extend_from_slice(PAYLOAD_MAGIC);
+        let mut f = File::create(&file).unwrap();
+        f.write_all(&data).unwrap();
+        assert!(read_payload_info(&file).is_err());
+        let length = data.len();
+        data[length - 16..].copy_from_slice(b"WRONG-MAGIC-0000");
+        fs::write(&file, data).unwrap();
+        assert!(read_payload_info(&file).is_err());
+        fs::write(&file, b"short").unwrap();
+        assert!(read_payload_info(&file).is_err());
+        fs::remove_dir_all(root).ok();
+    }
+
+    #[test]
+    fn rejects_bad_checksum_and_unsafe_paths() {
+        let root = temp("checksum");
+        let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+        {
+            let mut builder = tar::Builder::new(&mut encoder);
+            let data = b"x";
+            let mut header = tar::Header::new_gnu();
+            header.set_size(data.len() as u64);
+            header.set_mode(0o644);
+            header.set_cksum();
+            builder.append_data(&mut header, "escape", &data[..]).unwrap();
+            builder.finish().unwrap();
+        }
+        let payload = encoder.finish().unwrap();
+        let exe = root.join("launcher");
+        let mut bytes = b"host".to_vec();
+        bytes.extend_from_slice(&payload);
+        bytes.extend_from_slice(&(payload.len() as u64).to_le_bytes());
+        bytes.extend_from_slice(&[0u8; 32]);
+        bytes.extend_from_slice(PAYLOAD_MAGIC);
+        fs::write(&exe, bytes).unwrap();
+        assert!(extract_payload(&exe).is_err());
+        fs::remove_dir_all(root).ok();
+    }
+}

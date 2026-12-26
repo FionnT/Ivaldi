@@ -278,3 +278,75 @@ raise SystemExit(entrypoint_object())
 "#
     ))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::parse_config;
+
+    #[test]
+    fn builds_entrypoint_commands_and_bootstrap_script() {
+        let python = Path::new("/venv/bin/python");
+        assert_eq!(entrypoint_command("script", python, &["a".to_string()]), vec!["script", "a"]);
+        let command = entrypoint_command("pkg:main", python, &["a".to_string()]);
+        assert_eq!(command[0], "/venv/bin/python");
+        assert!(command.contains(&"pkg".to_string()));
+        let script = build_bootstrap_script(
+            Path::new("/launcher"),
+            Path::new("/venv"),
+            Path::new("/base"),
+            Path::new("/venv/lib/site-packages"),
+            Path::new("/app"),
+            "pkg:main",
+            &["arg".to_string()],
+        )
+        .unwrap();
+        assert!(script.contains("sys.executable = \"/launcher\""));
+        assert!(script.contains("entrypoint = \"pkg:main\""));
+        assert_eq!(version_parts("3.14.5"), ("3".to_string(), "14".to_string()));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn runs_proxy_with_fake_uv_and_finds_python_roots() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = std::env::temp_dir().join(format!("ivaldi-run-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let bin = root.join("bin");
+        let venv = root.join("venv");
+        let app = root.join("app");
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::create_dir_all(venv.join("bin")).unwrap();
+        std::fs::create_dir_all(&app).unwrap();
+        let uv = bin.join("uv");
+        std::fs::write(&uv, "#!/bin/sh\nexit 7\n").unwrap();
+        std::fs::set_permissions(&uv, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let python = venv.join("bin/python");
+        std::fs::write(&python, "").unwrap();
+        std::fs::write(
+            venv.join("pyvenv.cfg"),
+            format!("home = {}\n", bin.join("cpython-3.14.5/bin").display()),
+        )
+        .unwrap();
+        let config = parse_config(
+            "mode = \"proxy\"\n[app]\nentrypoint = \"pkg:main\"\n[python]\nversion = \"3.14.5\"\n[darwin]\nlocation = \"app\"\nalias = \"app\"\n[linux]\nlocation = \"app\"\nalias = \"app\"\n[windows]\nlocation = \"app\"\nalias = \"app\"\n",
+        )
+        .unwrap();
+        let settings = crate::paths::set_platform_home(config).unwrap();
+        let settings = Settings {
+            app,
+            bin,
+            venv,
+            uv_cache: root.join("cache"),
+            uv,
+            python,
+            ..settings
+        };
+        assert_eq!(run_proxy(&settings, &[]).unwrap(), 7);
+        let roots = candidate_base_roots(&settings, "3", "14");
+        assert!(!roots.is_empty());
+        assert_eq!(venv_site_packages(&settings, "3", "14"), settings.venv.join("lib/python3.14/site-packages"));
+        assert!(find_libpython(&settings, "3", "14").is_err());
+        std::fs::remove_dir_all(root).ok();
+    }
+}

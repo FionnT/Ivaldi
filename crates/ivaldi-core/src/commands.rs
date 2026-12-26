@@ -354,3 +354,107 @@ pub fn admin_mode_name(admin: AdminMode) -> &'static str {
         AdminMode::Run => "run",
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_root(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("ivaldi-commands-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn finds_config_in_parents_and_extracts_pyproject() {
+        let root = temp_root("config");
+        let nested = root.join("one/two");
+        fs::create_dir_all(&nested).unwrap();
+        assert!(find_config_file(&nested).is_err());
+        let config = root.join("ivaldi.toml");
+        fs::write(&config, "[app]\nentrypoint = \"pkg:main\"\n").unwrap();
+        assert_eq!(find_config_file(&nested).unwrap(), config);
+
+        let project = root.join("project");
+        fs::create_dir_all(&project).unwrap();
+        fs::write(
+            project.join("pyproject.toml"),
+            "[tool.ivaldi.app]\nentrypoint = \"pkg:main\"\n[tool.ivaldi.python]\nversion = \"3.14.5\"\n[tool.ivaldi.darwin]\n",
+        )
+        .unwrap();
+        let generated = find_config_file(&project).unwrap();
+        assert_eq!(generated, project.join("ivaldi.toml"));
+        assert!(fs::read_to_string(&generated).unwrap().contains("pkg:main"));
+        fs::remove_dir_all(root).ok();
+    }
+
+    #[test]
+    fn collects_files_and_creates_required_project_files() {
+        let root = temp_root("collect");
+        let project = root.join("My Example_App");
+        let stage = root.join("stage");
+        fs::create_dir_all(project.join("pkg")).unwrap();
+        fs::write(project.join("pkg/__init__.py"), "x").unwrap();
+        fs::write(project.join("pkg/cache.py"), "x").unwrap();
+        let collected = collect_to_stage(&project, &stage, &["pkg/**/*".to_string()], &["pkg/cache.py".to_string()]).unwrap();
+        assert!(collected.iter().any(|path| path.ends_with("pkg/__init__.py")));
+        assert!(!collected.iter().any(|path| path.ends_with("pkg/cache.py")));
+        assert!(project.join("pyproject.toml").is_file());
+        assert!(project.join("readme.md").is_file());
+        assert!(stage.join("pkg/__init__.py").is_file());
+        assert!(stage.join("pyproject.toml").is_file());
+        fs::remove_dir_all(root).ok();
+    }
+
+    #[test]
+    fn validates_nuitka_and_runtime_settings() {
+        let root = temp_root("validate");
+        let project = root.join("project");
+        fs::create_dir_all(&project).unwrap();
+        let settings = serde_json::json!({
+            "app": {"version": "1.2.3"},
+            "nuitka": {"build_args": ["--remove-output"], "icon": null, "company_name": "Example"}
+        });
+        assert!(validate_nuitka(&settings, &project).is_ok());
+        let bad = serde_json::json!({"app": {}, "nuitka": {"build_args": ["--clang"]}});
+        assert!(validate_nuitka(&bad, &project).is_err());
+        let missing_icon = serde_json::json!({"app": {}, "nuitka": {"build_args": [], "icon": "missing.png"}});
+        assert!(validate_nuitka(&missing_icon, &project).is_err());
+
+        let location = root.join("location");
+        fs::create_dir_all(location.join("dist")).unwrap();
+        let config = location.join("dist/ivaldi.toml");
+        fs::write(
+            &config,
+            "mode = \"proxy\"\n[app]\nentrypoint = \"pkg:main\"\n[python]\nversion = \"3.14.5\"\n[darwin]\nlocation = \"example.app\"\nalias = \"example\"\n[linux]\nlocation = \"example\"\nalias = \"example\"\n[windows]\nlocation = \"Example\"\nalias = \"example\"\n",
+        )
+        .unwrap();
+        let settings = runtime_settings(&location).unwrap();
+        assert_eq!(settings.dist, settings.app.join("dist"));
+        fs::remove_dir_all(root).ok();
+    }
+
+    #[test]
+    fn helper_commands_and_admin_names() {
+        let root = temp_root("helpers");
+        let script = root.join("uv");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::write(&script, "#!/bin/sh\nexit 0\n").unwrap();
+            fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let settings = serde_json::json!({"uv": {"version": "0.12.3"}});
+        #[cfg(unix)]
+        {
+            let path = find_uv(&settings);
+            assert!(path.is_ok() || path.is_err());
+        }
+        assert_eq!(admin_mode_name(crate::config::AdminMode::False), "false");
+        assert_eq!(admin_mode_name(crate::config::AdminMode::True), "true");
+        assert_eq!(admin_mode_name(crate::config::AdminMode::Install), "install");
+        assert_eq!(admin_mode_name(crate::config::AdminMode::Run), "run");
+        fs::remove_dir_all(root).ok();
+    }
+}

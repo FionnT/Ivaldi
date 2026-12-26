@@ -28,18 +28,54 @@ impl LauncherMetadata {
     }
 }
 
+pub fn encode_native_resource(metadata: &LauncherMetadata) -> Result<Vec<u8>> {
+    let metadata_json = serde_json::to_vec(metadata)?;
+    let mut resource = (metadata_json.len() as u32).to_le_bytes().to_vec();
+    resource.extend_from_slice(&metadata_json);
+    if let Some(icon) = &metadata.icon {
+        let icon_path = Path::new(icon);
+        if !icon_path.is_file() {
+            bail!("configured icon does not exist: {}", icon_path.display());
+        }
+        resource.extend_from_slice(&std::fs::read(icon_path)?);
+    }
+    Ok(resource)
+}
+
 pub fn apply_native_metadata(path: &Path, metadata: &LauncherMetadata) -> Result<()> {
     if metadata.is_empty() {
         return Ok(());
     }
-    let mut bytes = [0u8; 2];
-    let file = std::fs::File::open(path)?;
-    use std::io::Read;
-    let mut file = file;
-    if file.read_exact(&mut bytes).is_err() || &bytes != b"MZ" {
+    let bytes = std::fs::read(path).with_context(|| format!("could not read launcher {}", path.display()))?;
+    if bytes.starts_with(b"MZ") {
+        return apply_pe_metadata(path, metadata);
+    }
+    let resource = encode_native_resource(metadata)?;
+    if libsui::utils::is_macho(&bytes) {
+        let macho = libsui::Macho::from(bytes)
+            .map_err(|error| anyhow::anyhow!("could not parse Mach-O image: {error:?}"))?
+            .write_section("__ivaldi", resource)
+            .map_err(|error| anyhow::anyhow!("could not add Mach-O section: {error:?}"))?;
+        let mut output = Vec::new();
+        #[cfg(target_os = "macos")]
+        macho
+            .build_and_sign(&mut output)
+            .map_err(|error| anyhow::anyhow!("could not build Mach-O image: {error:?}"))?;
+        #[cfg(not(target_os = "macos"))]
+        macho
+            .build(&mut output)
+            .map_err(|error| anyhow::anyhow!("could not build Mach-O image: {error:?}"))?;
+        std::fs::write(path, output)?;
         return Ok(());
     }
-    apply_pe_metadata(path, metadata)
+    if libsui::utils::is_elf(&bytes) {
+        let mut output = Vec::new();
+        libsui::Elf::new(&bytes)
+            .append(".note.ivaldi", &resource, &mut output)
+            .map_err(|error| anyhow::anyhow!("could not add ELF note: {error:?}"))?;
+        std::fs::write(path, output)?;
+    }
+    Ok(())
 }
 
 fn apply_pe_metadata(path: &Path, metadata: &LauncherMetadata) -> Result<()> {
@@ -127,6 +163,25 @@ mod tests {
         assert!(parse_windows_version("1.2.3.4.5").is_err());
         assert!(parse_windows_version("1.2.beta").is_err());
         assert!(parse_windows_version("1.2.65536").is_err());
+    }
+
+    #[test]
+    fn encodes_native_resource_with_metadata_and_icon() {
+        let root = std::env::temp_dir().join(format!("ivaldi-resource-test-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let icon = root.join("icon.ico");
+        std::fs::write(&icon, b"ICON").unwrap();
+        let metadata = LauncherMetadata {
+            product_name: Some("Demo".to_string()),
+            icon: Some(icon.to_string_lossy().into_owned()),
+            ..Default::default()
+        };
+        let resource = encode_native_resource(&metadata).unwrap();
+        let length = u32::from_le_bytes(resource[..4].try_into().unwrap()) as usize;
+        let json: LauncherMetadata = serde_json::from_slice(&resource[4..4 + length]).unwrap();
+        assert_eq!(json.product_name.as_deref(), Some("Demo"));
+        assert_eq!(&resource[4 + length..], b"ICON");
+        std::fs::remove_dir_all(root).ok();
     }
 
     #[test]

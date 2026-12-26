@@ -177,6 +177,7 @@ pub struct AppInstallSettings {
 #[derive(Debug, Serialize)]
 pub struct AppSettings {
     pub version: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub entrypoint: Option<String>,
     pub include: Vec<String>,
     pub exclude: Vec<String>,
@@ -186,7 +187,9 @@ pub struct AppSettings {
 
 #[derive(Debug, Serialize)]
 pub struct UvSettings {
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub location: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub entrypoint: Option<String>,
     pub version: String,
     pub repo: String,
@@ -201,28 +204,37 @@ pub struct UvxSettings {
 
 #[derive(Debug, Serialize)]
 pub struct PythonSettings {
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub version: Option<String>,
     pub install_args: Vec<String>,
 }
 
 #[derive(Debug, Serialize)]
 pub struct PoetrySettings {
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub version: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
 pub struct NuitkaSettings {
     pub build_args: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub company_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub product_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub file_description: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub icon: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
 pub struct PlatformSettings {
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub location: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub alias: Option<String>,
     pub add_to_path: bool,
     pub admin: serde_json::Value,
@@ -492,3 +504,68 @@ pub fn extract_pyproject_config_json(pyproject: &Path, destination: &Path, schem
 
 #[allow(dead_code)]
 fn _unused_map(_: HashMap<String, String>) {}
+
+#[cfg(test)]
+mod parsing_tests {
+    use super::*;
+
+    fn root(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("ivaldi-settings-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn config(extra: &str) -> String {
+        format!(
+            "mode = \"executor\"\n[app]\nentrypoint = \"pkg:main\"\ninclude = [\"pkg/**/*\"]\nbuild = {{ include_wheels = true, all_extras = true }}\ninstall = {{ strict = true }}\n[uv]\nversion = \"0.12.3\"\nbuild_args = [\"--native-tls\"]\n[uvx]\nbuild_args = [\"--isolated\"]\n[python]\nversion = \"3.14.5\"\n[nuitka]\ncompany-name = \"Example\"\nproduct-name = \"Demo\"\nfile-description = \"Demo CLI\"\nicon = \"icon.png\"\n[darwin]\nlocation = \"example.app\"\nalias = \"example\"\nadmin = \"install\"\n[linux]\nlocation = \"example\"\nalias = \"example\"\n[windows]\nlocation = \"Example\"\nalias = \"example\"\n{extra}"
+        )
+    }
+
+    #[test]
+    fn parses_full_settings_and_writes_config() {
+        let dir = root("parse");
+        let path = dir.join("ivaldi.toml");
+        std::fs::write(&path, config("")).unwrap();
+        let json = parse_settings_json(&path, "darwin").unwrap();
+        let value: Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(value["mode"], "executor");
+        assert_eq!(value["app"]["build"]["include_wheels"], true);
+        assert_eq!(value["app"]["install"]["compile_bytecode"], true);
+        assert_eq!(value["nuitka"]["company_name"], "Example");
+        assert_eq!(value["platform"]["admin"], "install");
+        assert_eq!(value["python"]["version"], "3.14.5");
+
+        let destination = dir.join("generated.toml");
+        write_ivaldi_config_json(&serde_json::to_string(&value).unwrap(), &destination, "https://example.test/schema.json").unwrap();
+        let text = std::fs::read_to_string(&destination).unwrap();
+        assert!(text.starts_with("#:schema https://example.test/schema.json"));
+        assert!(text.contains("entrypoint = \"pkg:main\""));
+
+        let pyproject = dir.join("pyproject.toml");
+        std::fs::write(&pyproject, "[tool.ivaldi.app]\nentrypoint = \"pkg:main\"\n[tool.ivaldi.python]\nversion = \"3.14.5\"\n[tool.ivaldi.darwin]\n").unwrap();
+        assert!(extract_pyproject_config_json(&pyproject, &dir.join("extracted.toml"), "https://example.test/schema.json").unwrap());
+        assert!(!extract_pyproject_config_json(&dir.join("missing.toml"), &destination, "x").unwrap());
+        let no_tool = dir.join("no-tool.toml");
+        std::fs::write(&no_tool, "[project]\nname = \"x\"\n").unwrap();
+        assert!(!extract_pyproject_config_json(&no_tool, &destination, "x").unwrap());
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn rejects_invalid_and_incomplete_settings() {
+        let dir = root("invalid");
+        let path = dir.join("ivaldi.toml");
+        for content in [
+            "[app]\nunknown = true\n".to_string(),
+            "[app]\nentrypoint = \"pkg:main\"\n".to_string(),
+            config("").replace("mode = \"executor\"", "mode = \"other\""),
+            config("").replace("admin = \"install\"", "admin = \"sometimes\""),
+            config("").replace("include_wheels = true", "include_wheels = \"yes\""),
+        ] {
+            std::fs::write(&path, content).unwrap();
+            assert!(parse_settings_json(&path, "darwin").is_err());
+        }
+        std::fs::remove_dir_all(dir).ok();
+    }
+}
