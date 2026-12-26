@@ -176,6 +176,12 @@ mod tests {
             dir_header.set_mode(0o755);
             dir_header.set_cksum();
             builder.append_data(&mut dir_header, "dist/sub", std::io::empty())?;
+            let mut link_header = tar::Header::new_gnu();
+            link_header.set_entry_type(tar::EntryType::Symlink);
+            link_header.set_size(0);
+            link_header.set_mode(0o777);
+            link_header.set_cksum();
+            builder.append_link(&mut link_header, "dist/link", "ivaldi.toml")?;
             builder.finish()?;
         }
         let payload = encoder.finish()?;
@@ -295,6 +301,10 @@ mod success_tests {
         bytes.extend_from_slice(PAYLOAD_MAGIC);
         fs::write(&exe, bytes)?;
         let cache = root.join("cache");
+        let hash: String = digest.iter().take(8).map(|byte| format!("{byte:02x}")).collect();
+        let stale = cache.join("ivaldi/payloads").join(&hash);
+        fs::create_dir_all(&stale)?;
+        fs::write(stale.join("stale"), "x")?;
         let first = extract_payload_with_cache(&exe, &cache)?;
         assert!(first.join("dist/ivaldi.toml").is_file());
         let second = extract_payload_with_cache(&exe, &cache)?;
