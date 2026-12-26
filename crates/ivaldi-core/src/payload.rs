@@ -147,19 +147,20 @@ mod tests {
     use std::io::Write;
 
     #[test]
-    fn rejects_missing_footer() {
+    fn rejects_missing_footer() -> Result<(), Box<dyn std::error::Error>> {
         let dir = std::env::temp_dir().join(format!("ivaldi-payload-test-{}", std::process::id()));
-        fs::create_dir_all(&dir).unwrap();
+        fs::create_dir_all(&dir)?;
         let file = dir.join("no-footer");
-        fs::write(&file, b"hello").unwrap();
+        fs::write(&file, b"hello")?;
         assert!(read_payload_info(&file).is_err());
         fs::remove_dir_all(dir).ok();
+        Ok(())
     }
 
     #[test]
-    fn extracts_payload_and_checks_checksum() {
+    fn extracts_payload_and_checks_checksum() -> Result<(), Box<dyn std::error::Error>> {
         let dir = std::env::temp_dir().join(format!("ivaldi-payload-extract-{}", std::process::id()));
-        fs::create_dir_all(&dir).unwrap();
+        fs::create_dir_all(&dir)?;
         let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
         {
             let mut builder = tar::Builder::new(&mut encoder);
@@ -168,10 +169,16 @@ mod tests {
             header.set_size(data.len() as u64);
             header.set_mode(0o644);
             header.set_cksum();
-            builder.append_data(&mut header, "dist/ivaldi.toml", &data[..]).unwrap();
-            builder.finish().unwrap();
+            builder.append_data(&mut header, "dist/ivaldi.toml", &data[..])?;
+            let mut dir_header = tar::Header::new_gnu();
+            dir_header.set_entry_type(tar::EntryType::Directory);
+            dir_header.set_size(0);
+            dir_header.set_mode(0o755);
+            dir_header.set_cksum();
+            builder.append_data(&mut dir_header, "dist/sub", std::io::empty())?;
+            builder.finish()?;
         }
-        let payload = encoder.finish().unwrap();
+        let payload = encoder.finish()?;
         let digest = Sha256::digest(&payload);
         let exe = dir.join("launcher");
         let mut bytes = b"host".to_vec();
@@ -179,11 +186,12 @@ mod tests {
         bytes.extend_from_slice(&(payload.len() as u64).to_le_bytes());
         bytes.extend_from_slice(&digest);
         bytes.extend_from_slice(PAYLOAD_MAGIC);
-        let mut f = File::create(&exe).unwrap();
-        f.write_all(&bytes).unwrap();
-        let info = read_payload_info(&exe).unwrap();
+        let mut f = File::create(&exe)?;
+        f.write_all(&bytes)?;
+        let info = read_payload_info(&exe)?;
         assert_eq!(info.payload_len, payload.len() as u64);
         fs::remove_dir_all(dir).ok();
+        Ok(())
     }
 }
 
@@ -192,36 +200,37 @@ mod error_tests {
     use super::*;
     use std::io::Write;
 
-    fn temp(name: &str) -> PathBuf {
+    fn temp(name: &str) -> Result<PathBuf, Box<dyn std::error::Error>> {
         let dir = std::env::temp_dir().join(format!("ivaldi-payload-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
-        dir
+        fs::create_dir_all(&dir)?;
+        Ok(dir)
     }
 
     #[test]
-    fn rejects_invalid_footer_variants() {
-        let root = temp("footer");
+    fn rejects_invalid_footer_variants() -> Result<(), Box<dyn std::error::Error>> {
+        let root = temp("footer")?;
         let file = root.join("bad");
         let mut data = b"host".to_vec();
         data.extend_from_slice(&(999u64).to_le_bytes());
         data.extend_from_slice(&[0u8; 32]);
         data.extend_from_slice(PAYLOAD_MAGIC);
-        let mut f = File::create(&file).unwrap();
-        f.write_all(&data).unwrap();
+        let mut f = File::create(&file)?;
+        f.write_all(&data)?;
         assert!(read_payload_info(&file).is_err());
         let length = data.len();
         data[length - 16..].copy_from_slice(b"WRONG-MAGIC-0000");
-        fs::write(&file, data).unwrap();
+        fs::write(&file, data)?;
         assert!(read_payload_info(&file).is_err());
-        fs::write(&file, b"short").unwrap();
+        fs::write(&file, b"short")?;
         assert!(read_payload_info(&file).is_err());
         fs::remove_dir_all(root).ok();
+        Ok(())
     }
 
     #[test]
-    fn rejects_bad_checksum_and_unsafe_paths() {
-        let root = temp("checksum");
+    fn rejects_bad_checksum_and_unsafe_paths() -> Result<(), Box<dyn std::error::Error>> {
+        let root = temp("checksum")?;
         let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
         {
             let mut builder = tar::Builder::new(&mut encoder);
@@ -230,19 +239,20 @@ mod error_tests {
             header.set_size(data.len() as u64);
             header.set_mode(0o644);
             header.set_cksum();
-            builder.append_data(&mut header, "escape", &data[..]).unwrap();
-            builder.finish().unwrap();
+            builder.append_data(&mut header, "escape", &data[..])?;
+            builder.finish()?;
         }
-        let payload = encoder.finish().unwrap();
+        let payload = encoder.finish()?;
         let exe = root.join("launcher");
         let mut bytes = b"host".to_vec();
         bytes.extend_from_slice(&payload);
         bytes.extend_from_slice(&(payload.len() as u64).to_le_bytes());
         bytes.extend_from_slice(&[0u8; 32]);
         bytes.extend_from_slice(PAYLOAD_MAGIC);
-        fs::write(&exe, bytes).unwrap();
+        fs::write(&exe, bytes)?;
         assert!(extract_payload(&exe).is_err());
         fs::remove_dir_all(root).ok();
+        Ok(())
     }
 }
 
@@ -254,10 +264,10 @@ mod success_tests {
     use flate2::Compression;
 
     #[test]
-    fn extracts_valid_payload_and_reuses_cache() {
+    fn extracts_valid_payload_and_reuses_cache() -> Result<(), Box<dyn std::error::Error>> {
         let root = std::env::temp_dir().join(format!("ivaldi-payload-success-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
-        fs::create_dir_all(&root).unwrap();
+        fs::create_dir_all(&root)?;
         let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
         {
             let mut builder = tar::Builder::new(&mut encoder);
@@ -266,10 +276,16 @@ mod success_tests {
             header.set_size(data.len() as u64);
             header.set_mode(0o644);
             header.set_cksum();
-            builder.append_data(&mut header, "dist/ivaldi.toml", &data[..]).unwrap();
-            builder.finish().unwrap();
+            builder.append_data(&mut header, "dist/ivaldi.toml", &data[..])?;
+            let mut dir_header = tar::Header::new_gnu();
+            dir_header.set_entry_type(tar::EntryType::Directory);
+            dir_header.set_size(0);
+            dir_header.set_mode(0o755);
+            dir_header.set_cksum();
+            builder.append_data(&mut dir_header, "dist/sub", std::io::empty())?;
+            builder.finish()?;
         }
-        let payload = encoder.finish().unwrap();
+        let payload = encoder.finish()?;
         let digest = Sha256::digest(&payload);
         let exe = root.join("launcher");
         let mut bytes = b"host".to_vec();
@@ -277,14 +293,15 @@ mod success_tests {
         bytes.extend_from_slice(&(payload.len() as u64).to_le_bytes());
         bytes.extend_from_slice(&digest);
         bytes.extend_from_slice(PAYLOAD_MAGIC);
-        fs::write(&exe, bytes).unwrap();
+        fs::write(&exe, bytes)?;
         let cache = root.join("cache");
-        let first = extract_payload_with_cache(&exe, &cache).unwrap();
+        let first = extract_payload_with_cache(&exe, &cache)?;
         assert!(first.join("dist/ivaldi.toml").is_file());
-        let second = extract_payload_with_cache(&exe, &cache).unwrap();
+        let second = extract_payload_with_cache(&exe, &cache)?;
         assert_eq!(first, second);
         let _ = extract_payload(&exe);
         fs::remove_dir_all(root).ok();
+        Ok(())
     }
 }
 
@@ -294,7 +311,7 @@ mod extraction_error_tests {
     use flate2::write::GzEncoder;
     use flate2::Compression;
 
-    fn make_payload(entries: &[(&str, &[u8])]) -> Vec<u8> {
+    fn make_payload(entries: &[(&str, &[u8])]) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
         let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
         {
             let mut builder = tar::Builder::new(&mut encoder);
@@ -303,14 +320,14 @@ mod extraction_error_tests {
                 header.set_size(data.len() as u64);
                 header.set_mode(0o644);
                 header.set_cksum();
-                builder.append_data(&mut header, *name, *data).unwrap();
+                builder.append_data(&mut header, *name, *data)?;
             }
-            builder.finish().unwrap();
+            builder.finish()?;
         }
-        encoder.finish().unwrap()
+        Ok(encoder.finish()?)
     }
 
-    fn launcher_with_payload(root: &Path, payload: &[u8]) -> PathBuf {
+    fn launcher_with_payload(root: &Path, payload: &[u8]) -> Result<PathBuf, Box<dyn std::error::Error>> {
         let digest = Sha256::digest(payload);
         let exe = root.join("launcher");
         let mut bytes = b"host".to_vec();
@@ -318,16 +335,16 @@ mod extraction_error_tests {
         bytes.extend_from_slice(&(payload.len() as u64).to_le_bytes());
         bytes.extend_from_slice(&digest);
         bytes.extend_from_slice(PAYLOAD_MAGIC);
-        fs::write(&exe, bytes).unwrap();
-        exe
+        fs::write(&exe, bytes)?;
+        Ok(exe)
     }
 
     #[test]
-    fn rejects_payload_without_config_or_with_unsafe_path() {
+    fn rejects_payload_without_config_or_with_unsafe_path() -> Result<(), Box<dyn std::error::Error>> {
         let root = std::env::temp_dir().join(format!("ivaldi-payload-errors-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
-        fs::create_dir_all(&root).unwrap();
-        let missing_config = launcher_with_payload(&root, &make_payload(&[("dist/other.txt", b"x")]));
+        fs::create_dir_all(&root)?;
+        let missing_config = launcher_with_payload(&root, &make_payload(&[("dist/other.txt", b"x")])?)?;
         assert!(extract_payload_with_cache(&missing_config, &root.join("cache")).is_err());
 
         let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
@@ -338,16 +355,17 @@ mod extraction_error_tests {
             header.set_size(data.len() as u64);
             header.set_mode(0o644);
             {
-                let gnu = header.as_gnu_mut().unwrap();
+                let gnu = header.as_gnu_mut().ok_or("not gnu header")?;
                 gnu.name[..12].copy_from_slice(b"../escape\0\0\0");
             }
             header.set_cksum();
-            builder.append(&header, &data[..]).unwrap();
-            builder.finish().unwrap();
+            builder.append(&header, &data[..])?;
+            builder.finish()?;
         }
-        let payload = encoder.finish().unwrap();
-        let unsafe_exe = launcher_with_payload(&root, &payload);
+        let payload = encoder.finish()?;
+        let unsafe_exe = launcher_with_payload(&root, &payload)?;
         assert!(extract_payload_with_cache(&unsafe_exe, &root.join("cache2")).is_err());
         fs::remove_dir_all(root).ok();
+        Ok(())
     }
 }

@@ -272,30 +272,34 @@ mod tests {
     }
 
     #[test]
-    fn defaults_mode_to_proxy() {
-        let parsed = parse_config(&config(None, "pkg:main")).unwrap();
+    fn defaults_mode_to_proxy() -> Result<(), Box<dyn std::error::Error>> {
+        let parsed = parse_config(&config(None, "pkg:main"))?;
         assert_eq!(parsed.mode, Mode::Proxy);
         assert_eq!(parsed.app.entrypoint, "pkg:main");
+        Ok(())
     }
 
     #[test]
-    fn accepts_executor_mode() {
-        let parsed = parse_config(&config(Some("executor"), "pkg:main")).unwrap();
+    fn accepts_executor_mode() -> Result<(), Box<dyn std::error::Error>> {
+        let parsed = parse_config(&config(Some("executor"), "pkg:main"))?;
         assert_eq!(parsed.mode, Mode::Executor);
+        Ok(())
     }
 
     #[test]
-    fn rejects_invalid_mode_and_missing_required_settings() {
+    fn rejects_invalid_mode_and_missing_required_settings() -> Result<(), Box<dyn std::error::Error>> {
         assert!(parse_config(&config(Some("other"), "pkg:main")).is_err());
         assert!(parse_config(&config(None, "")).is_err());
+        Ok(())
     }
 
     #[test]
-    fn rejects_unsafe_locations() {
+    fn rejects_unsafe_locations() -> Result<(), Box<dyn std::error::Error>> {
         for location in [".", "../shared", "/shared"] {
             assert!(validate_location(location).is_err());
         }
         assert!(validate_location("com.example.app").is_ok());
+        Ok(())
     }
 }
 
@@ -309,7 +313,7 @@ mod more_tests {
     }
 
     #[test]
-    fn parses_all_admin_modes_and_validation_errors() {
+    fn parses_all_admin_modes_and_validation_errors() -> Result<(), Box<dyn std::error::Error>> {
         for (value, expected) in [
             ("true", AdminMode::True),
             ("false", AdminMode::False),
@@ -317,12 +321,11 @@ mod more_tests {
             ("run", AdminMode::Run),
         ] {
             let content = base().replace("alias = \"app\"", &format!("alias = \"app\"\nadmin = \"{value}\""));
-            assert_eq!(parse_config(&content).unwrap().platform.admin, expected);
+            assert_eq!(parse_config(&content)?.platform.admin, expected);
         }
-        assert_eq_admin(parse_config(&base().replace("alias = \"app\"", "alias = \"app\"\nadmin = true")).unwrap().platform.admin, AdminMode::True);
-        assert_eq_admin(parse_config(&base().replace("alias = \"app\"", "alias = \"app\"\nadmin = false")).unwrap().platform.admin, AdminMode::False);
-        assert!(parse_config(&base().replace("admin", "admin")).is_ok());
-        assert!(parse_config(&base().replace("mode", "mode")).is_ok());
+        assert_eq_admin(parse_config(&base().replace("alias = \"app\"", "alias = \"app\"\nadmin = true"))?.platform.admin, AdminMode::True);
+        assert_eq_admin(parse_config(&base().replace("alias = \"app\"", "alias = \"app\"\nadmin = false"))?.platform.admin, AdminMode::False);
+        assert!(parse_config(&base()).is_ok());
         assert!(parse_config("mode = \"bad\"\n").is_err());
         assert!(parse_config(&base().replace("entrypoint = \"pkg:main\"", "entrypoint = \"\"")).is_err());
         assert!(parse_config(&base().replace("version = \"3.14.5\"", "version = \"\"")).is_err());
@@ -333,9 +336,10 @@ mod more_tests {
         assert!(parse_config("[app]\nentrypoint = \"pkg:main\"\n").is_err());
         assert!(parse_config("not = [toml").is_err());
         let path = std::env::temp_dir().join(format!("ivaldi-config-test-{}.toml", std::process::id()));
-        std::fs::write(&path, base()).unwrap();
+        std::fs::write(&path, base())?;
         assert!(load_config(&path).is_ok());
         std::fs::remove_file(path).ok();
+        Ok(())
     }
 
     fn assert_eq_admin(left: AdminMode, right: AdminMode) {
@@ -343,7 +347,7 @@ mod more_tests {
     }
 
     #[test]
-    fn admin_mode_helpers() {
+    fn admin_mode_helpers() -> Result<(), Box<dyn std::error::Error>> {
         assert!(AdminMode::True.needs("install"));
         assert!(AdminMode::True.needs("run"));
         assert!(AdminMode::Install.needs("install"));
@@ -354,5 +358,6 @@ mod more_tests {
         assert!(AdminMode::Install.is_install_only());
         assert!(!AdminMode::False.is_install_only());
         assert_eq!(current_platform_name(), if cfg!(target_os = "macos") { "Darwin" } else if cfg!(target_os = "windows") { "Windows" } else { "Linux" });
+        Ok(())
     }
 }

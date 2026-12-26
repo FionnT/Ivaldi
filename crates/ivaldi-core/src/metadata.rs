@@ -157,42 +157,45 @@ mod tests {
     use super::*;
 
     #[test]
-    fn parses_windows_versions() {
-        assert_eq!(parse_windows_version("1.2.3.4").unwrap(), [1, 2, 3, 4]);
-        assert_eq!(parse_windows_version("2").unwrap(), [2, 0, 0, 0]);
+    fn parses_windows_versions() -> Result<(), Box<dyn std::error::Error>> {
+        assert_eq!(parse_windows_version("1.2.3.4")?, [1, 2, 3, 4]);
+        assert_eq!(parse_windows_version("2")?, [2, 0, 0, 0]);
         assert!(parse_windows_version("1.2.3.4.5").is_err());
         assert!(parse_windows_version("1.2.beta").is_err());
         assert!(parse_windows_version("1.2.65536").is_err());
+        Ok(())
     }
 
     #[test]
-    fn encodes_native_resource_with_metadata_and_icon() {
+    fn encodes_native_resource_with_metadata_and_icon() -> Result<(), Box<dyn std::error::Error>> {
         let root = std::env::temp_dir().join(format!("ivaldi-resource-test-{}", std::process::id()));
-        std::fs::create_dir_all(&root).unwrap();
+        std::fs::create_dir_all(&root)?;
         let icon = root.join("icon.ico");
-        std::fs::write(&icon, b"ICON").unwrap();
+        std::fs::write(&icon, b"ICON")?;
         let metadata = LauncherMetadata {
             product_name: Some("Demo".to_string()),
             icon: Some(icon.to_string_lossy().into_owned()),
             ..Default::default()
         };
-        let resource = encode_native_resource(&metadata).unwrap();
-        let length = u32::from_le_bytes(resource[..4].try_into().unwrap()) as usize;
-        let json: LauncherMetadata = serde_json::from_slice(&resource[4..4 + length]).unwrap();
+        let resource = encode_native_resource(&metadata)?;
+        let length = u32::from_le_bytes(resource[..4].try_into()?) as usize;
+        let json: LauncherMetadata = serde_json::from_slice(&resource[4..4 + length])?;
         assert_eq!(json.product_name.as_deref(), Some("Demo"));
         assert_eq!(&resource[4 + length..], b"ICON");
         let missing = LauncherMetadata { icon: Some(root.join("missing.ico").to_string_lossy().into_owned()), ..Default::default() };
         assert!(encode_native_resource(&missing).is_err());
         std::fs::remove_dir_all(root).ok();
+        Ok(())
     }
 
     #[test]
-    fn ignores_non_pe_files() {
+    fn ignores_non_pe_files() -> Result<(), Box<dyn std::error::Error>> {
         let path = std::env::temp_dir().join(format!("ivaldi-metadata-test-{}", std::process::id()));
-        std::fs::write(&path, b"not a pe").unwrap();
-        apply_native_metadata(&path, &LauncherMetadata { product_name: Some("Demo".to_string()), ..Default::default() }).unwrap();
-        assert_eq!(std::fs::read(&path).unwrap(), b"not a pe");
+        std::fs::write(&path, b"not a pe")?;
+        apply_native_metadata(&path, &LauncherMetadata { product_name: Some("Demo".to_string()), ..Default::default() })?;
+        assert_eq!(std::fs::read(&path)?, b"not a pe");
         std::fs::remove_file(path).ok();
+        Ok(())
     }
 }
 
@@ -205,12 +208,12 @@ mod patch_tests {
     }
 
     #[test]
-    fn patches_pe_metadata_and_icon() {
+    fn patches_pe_metadata_and_icon() -> Result<(), Box<dyn std::error::Error>> {
         let root = std::env::temp_dir().join(format!("ivaldi-pe-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
-        std::fs::create_dir_all(&root).unwrap();
+        std::fs::create_dir_all(&root)?;
         let target = root.join("demo.exe");
-        std::fs::copy(fixture("exec_pe64"), &target).unwrap();
+        std::fs::copy(fixture("exec_pe64"), &target)?;
         let metadata = LauncherMetadata {
             company_name: Some("Example".to_string()),
             product_name: Some("Demo".to_string()),
@@ -218,34 +221,36 @@ mod patch_tests {
             icon: Some(fixture("test.ico").to_string_lossy().into_owned()),
             version: Some("1.2.3".to_string()),
         };
-        apply_native_metadata(&target, &metadata).unwrap();
-        let image = editpe::Image::parse_file(&target).unwrap();
-        let resources = image.resource_directory().unwrap();
-        let info = resources.get_version_info().unwrap().unwrap();
+        apply_native_metadata(&target, &metadata)?;
+        let image = editpe::Image::parse_file(&target)?;
+        let resources = image.resource_directory().ok_or("missing resources")?;
+        let info = resources.get_version_info()?.ok_or("missing version info")?;
         assert_eq!(info.strings[0].strings.get("CompanyName").map(String::as_str), Some("Example"));
         assert_eq!(info.strings[0].strings.get("ProductName").map(String::as_str), Some("Demo"));
-        assert!(resources.get_main_icon().unwrap().is_some());
+        assert!(resources.get_main_icon()?.is_some());
         assert!(apply_native_metadata(&target, &LauncherMetadata { icon: Some(root.join("missing.ico").to_string_lossy().into_owned()), ..Default::default() }).is_err());
         std::fs::remove_dir_all(root).ok();
+        Ok(())
     }
 
     #[test]
-    fn patches_macho_and_elf_resources() {
+    fn patches_macho_and_elf_resources() -> Result<(), Box<dyn std::error::Error>> {
         let root = std::env::temp_dir().join(format!("ivaldi-binary-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
-        std::fs::create_dir_all(&root).unwrap();
+        std::fs::create_dir_all(&root)?;
         let macho = root.join("macho");
-        let current = std::env::current_exe().unwrap();
-        std::fs::copy(&current, &macho).unwrap();
+        let current = std::env::current_exe()?;
+        std::fs::copy(&current, &macho)?;
         let metadata = LauncherMetadata { product_name: Some("Demo".to_string()), ..Default::default() };
-        if libsui::utils::is_macho(&std::fs::read(&macho).unwrap()) {
-            apply_native_metadata(&macho, &metadata).unwrap();
-            assert_ne!(std::fs::read(&macho).unwrap(), std::fs::read(&current).unwrap());
+        if libsui::utils::is_macho(&std::fs::read(&macho)?) {
+            apply_native_metadata(&macho, &metadata)?;
+            assert_ne!(std::fs::read(&macho)?, std::fs::read(&current)?);
         }
         let elf = root.join("elf");
-        std::fs::copy(fixture("exec_elf64"), &elf).unwrap();
-        apply_native_metadata(&elf, &metadata).unwrap();
-        assert!(std::fs::metadata(&elf).unwrap().len() > 0);
+        std::fs::copy(fixture("exec_elf64"), &elf)?;
+        apply_native_metadata(&elf, &metadata)?;
+        assert!(std::fs::metadata(&elf)?.len() > 0);
         std::fs::remove_dir_all(root).ok();
+        Ok(())
     }
 }

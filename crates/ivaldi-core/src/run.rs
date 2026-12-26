@@ -307,7 +307,7 @@ mod tests {
     use crate::config::parse_config;
 
     #[test]
-    fn builds_entrypoint_commands_and_bootstrap_script() {
+    fn builds_entrypoint_commands_and_bootstrap_script() -> Result<(), Box<dyn std::error::Error>> {
         let python = Path::new("/venv/bin/python");
         assert_eq!(entrypoint_command("script", python, &["a".to_string()]), vec!["script", "a"]);
         let command = entrypoint_command("pkg:main", python, &["a".to_string()]);
@@ -322,39 +322,40 @@ mod tests {
             "pkg:main",
             &["arg".to_string()],
         )
-        .unwrap();
+        ?;
         assert!(script.contains("sys.executable = \"/launcher\""));
         assert!(script.contains("entrypoint = \"pkg:main\""));
         assert_eq!(version_parts("3.14.5"), ("3".to_string(), "14".to_string()));
+        Ok(())
     }
 
     #[cfg(unix)]
     #[test]
-    fn runs_proxy_with_fake_uv_and_finds_python_roots() {
+    fn runs_proxy_with_fake_uv_and_finds_python_roots() -> Result<(), Box<dyn std::error::Error>> {
         use std::os::unix::fs::PermissionsExt;
         let root = std::env::temp_dir().join(format!("ivaldi-run-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let bin = root.join("bin");
         let venv = root.join("venv");
         let app = root.join("app");
-        std::fs::create_dir_all(&bin).unwrap();
-        std::fs::create_dir_all(venv.join("bin")).unwrap();
-        std::fs::create_dir_all(&app).unwrap();
+        std::fs::create_dir_all(&bin)?;
+        std::fs::create_dir_all(venv.join("bin"))?;
+        std::fs::create_dir_all(&app)?;
         let uv = bin.join("uv");
-        std::fs::write(&uv, "#!/bin/sh\nexit 7\n").unwrap();
-        std::fs::set_permissions(&uv, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::write(&uv, "#!/bin/sh\nexit 7\n")?;
+        std::fs::set_permissions(&uv, std::fs::Permissions::from_mode(0o755))?;
         let python = venv.join("bin/python");
-        std::fs::write(&python, "").unwrap();
+        std::fs::write(&python, "")?;
         std::fs::write(
             venv.join("pyvenv.cfg"),
             format!("home = {}\n", bin.join("cpython-3.14.5/bin").display()),
         )
-        .unwrap();
+        ?;
         let config = parse_config(
             "mode = \"proxy\"\n[app]\nentrypoint = \"pkg:main\"\n[python]\nversion = \"3.14.5\"\n[darwin]\nlocation = \"app\"\nalias = \"app\"\n[linux]\nlocation = \"app\"\nalias = \"app\"\n[windows]\nlocation = \"app\"\nalias = \"app\"\n",
         )
-        .unwrap();
-        let settings = crate::paths::set_platform_home(config).unwrap();
+        ?;
+        let settings = crate::paths::set_platform_home(config)?;
         let settings = Settings {
             app,
             bin,
@@ -364,12 +365,13 @@ mod tests {
             python,
             ..settings
         };
-        assert_eq!(run_proxy(&settings, &[]).unwrap(), 7);
+        assert_eq!(run_proxy(&settings, &[])?, 7);
         let roots = candidate_base_roots(&settings, "3", "14");
         assert!(!roots.is_empty());
         assert_eq!(venv_site_packages(&settings, "3", "14"), settings.venv.join("lib/python3.14/site-packages"));
         assert!(find_libpython(&settings, "3", "14").is_err());
         std::fs::remove_dir_all(root).ok();
+        Ok(())
     }
 }
 
@@ -391,35 +393,36 @@ mod executor_tests {
     }
 
     #[test]
-    fn runs_executor_in_process_with_real_libpython() {
-        let Some(managed_python) = find_managed_python() else { return; };
+    fn runs_executor_in_process_with_real_libpython() -> Result<(), Box<dyn std::error::Error>> {
+        let Some(managed_python) = find_managed_python() else { return Ok(()); };
         let root = std::env::temp_dir().join(format!("ivaldi-executor-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let app = root.join("app");
         let venv = root.join("venv");
         let site = venv.join("lib/python3.14/site-packages");
-        std::fs::create_dir_all(&site).unwrap();
-        std::fs::create_dir_all(&app).unwrap();
-        std::fs::write(site.join("demo_mod.py"), "def main():\n    return 7\n").unwrap();
+        std::fs::create_dir_all(&site)?;
+        std::fs::create_dir_all(&app)?;
+        std::fs::write(site.join("demo_mod.py"), "def main():\n    return 7\n")?;
         std::fs::write(
             venv.join("pyvenv.cfg"),
-            format!("home = {}\n", managed_python.parent().unwrap().display()),
+            format!("home = {}\n", managed_python.parent().ok_or("missing parent")?.display()),
         )
-        .unwrap();
+        ?;
         let config = parse_config(
             "mode = \"executor\"\n[app]\nentrypoint = \"demo_mod:main\"\n[python]\nversion = \"3.14.5\"\n[darwin]\nlocation = \"app\"\nalias = \"app\"\n[linux]\nlocation = \"app\"\nalias = \"app\"\n[windows]\nlocation = \"app\"\nalias = \"app\"\n",
         )
-        .unwrap();
-        let mut settings = crate::paths::set_platform_home(config).unwrap();
+        ?;
+        let mut settings = crate::paths::set_platform_home(config)?;
         settings.app = app;
         settings.venv = venv;
         settings.bin = root.join("bin");
         settings.python = settings.venv.join("bin/python");
         let executable = root.join("launcher");
-        std::fs::write(&executable, "").unwrap();
-        let code = run_executor(&settings, &["a".to_string()], &executable).unwrap();
+        std::fs::write(&executable, "")?;
+        let code = run_executor(&settings, &["a".to_string()], &executable)?;
         assert_eq!(code, 7);
         let _ = std::fs::remove_dir_all(root);
+        Ok(())
     }
 }
 
@@ -430,39 +433,40 @@ mod coverage_tests {
 
     #[cfg(unix)]
     #[test]
-    fn dispatches_run_and_handles_missing_venv_and_candidates() {
+    fn dispatches_run_and_handles_missing_venv_and_candidates() -> Result<(), Box<dyn std::error::Error>> {
         use std::os::unix::fs::PermissionsExt;
         let root = std::env::temp_dir().join(format!("ivaldi-run-cov-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let bin = root.join("bin");
         let venv = root.join("venv");
         let app = root.join("app");
-        std::fs::create_dir_all(&bin).unwrap();
-        std::fs::create_dir_all(venv.join("bin")).unwrap();
-        std::fs::create_dir_all(&app).unwrap();
+        std::fs::create_dir_all(&bin)?;
+        std::fs::create_dir_all(venv.join("bin"))?;
+        std::fs::create_dir_all(&app)?;
         let uv = bin.join("uv");
-        std::fs::write(&uv, "#!/bin/sh\nexit 3\n").unwrap();
-        std::fs::set_permissions(&uv, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::write(&uv, "#!/bin/sh\nexit 3\n")?;
+        std::fs::set_permissions(&uv, std::fs::Permissions::from_mode(0o755))?;
         let python = venv.join("bin/python");
-        std::fs::write(&python, "").unwrap();
+        std::fs::write(&python, "")?;
         let config = parse_config(
             "mode = \"proxy\"\n[app]\nentrypoint = \"pkg:main\"\n[python]\nversion = \"3.14.5\"\n[darwin]\nlocation = \"app\"\nalias = \"app\"\n[linux]\nlocation = \"app\"\nalias = \"app\"\n[windows]\nlocation = \"app\"\nalias = \"app\"\n",
         )
-        .unwrap();
-        let settings = crate::paths::set_platform_home(config).unwrap();
+        ?;
+        let settings = crate::paths::set_platform_home(config)?;
         let mut settings = Settings { app, bin, venv, uv_cache: root.join("cache"), uv, python, ..settings };
-        assert_eq!(run(&settings, &[], &root.join("launcher")).unwrap(), 3);
+        assert_eq!(run(&settings, &[], &root.join("launcher"))?, 3);
         settings.config.mode = Mode::Executor;
         assert!(run(&settings, &[], &root.join("launcher")).is_err());
-        std::fs::create_dir_all(settings.venv.join("lib/python3.14/site-packages")).unwrap();
+        std::fs::create_dir_all(settings.venv.join("lib/python3.14/site-packages"))?;
         let base = root.join("base");
-        std::fs::create_dir_all(base.join("bin")).unwrap();
-        std::fs::write(settings.venv.join("pyvenv.cfg"), format!("home = {}\n", base.join("bin").display())).unwrap();
-        std::fs::create_dir_all(base.join("lib")).unwrap();
-        std::fs::write(base.join("lib/libpython3.14.dylib"), "").unwrap();
-        let (found_base, found_lib) = find_libpython(&settings, "3", "14").unwrap();
+        std::fs::create_dir_all(base.join("bin"))?;
+        std::fs::write(settings.venv.join("pyvenv.cfg"), format!("home = {}\n", base.join("bin").display()))?;
+        std::fs::create_dir_all(base.join("lib"))?;
+        std::fs::write(base.join("lib/libpython3.14.dylib"), "")?;
+        let (found_base, found_lib) = find_libpython(&settings, "3", "14")?;
         assert_eq!(found_base, base);
         assert!(found_lib.is_file());
         std::fs::remove_dir_all(root).ok();
+        Ok(())
     }
 }

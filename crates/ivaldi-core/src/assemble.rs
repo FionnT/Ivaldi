@@ -131,19 +131,19 @@ mod tests {
     use crate::payload::{read_payload_info, PAYLOAD_MAGIC};
 
     #[test]
-    fn assembles_and_verifies_payload_with_metadata() {
+    fn assembles_and_verifies_payload_with_metadata() -> Result<(), Box<dyn std::error::Error>> {
         let root = std::env::temp_dir().join(format!("ivaldi-assemble-test-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
-        fs::create_dir_all(root.join("dist/sub")).unwrap();
-        fs::write(root.join("dist/ivaldi.toml"), "[app]\n").unwrap();
-        fs::write(root.join("dist/sub/file.txt"), "data").unwrap();
+        fs::create_dir_all(root.join("dist/sub"))?;
+        fs::write(root.join("dist/ivaldi.toml"), "[app]\n")?;
+        fs::write(root.join("dist/sub/file.txt"), "data")?;
         let host = root.join("host");
-        fs::write(&host, b"HOST").unwrap();
+        fs::write(&host, b"HOST")?;
         let output = root.join("out/launcher");
-        assemble_launcher(&host, &root.join("dist"), &output, Some("{\"product_name\":\"Demo\"}")).unwrap_or_else(|e| panic!("{e:#?}"));
-        let bytes = fs::read(&output).unwrap();
+        assemble_launcher(&host, &root.join("dist"), &output, Some("{\"product_name\":\"Demo\"}"))?;
+        let bytes = fs::read(&output)?;
         assert!(bytes.starts_with(b"HOST"));
-        let info = read_payload_info(&output).unwrap();
+        let info = read_payload_info(&output)?;
         assert_eq!(info.payload_len as usize, bytes.len() - 4 - 56);
         assert_eq!(&bytes[bytes.len() - 16..], PAYLOAD_MAGIC);
         assert!(assemble_launcher(&root.join("missing"), &root.join("dist"), &output, None).is_err());
@@ -151,10 +151,11 @@ mod tests {
         assert!(assemble_launcher(&host, &root.join("dist"), &output, Some("{bad")).is_err());
         #[cfg(unix)]
         {
-            std::os::unix::fs::symlink("ivaldi.toml", root.join("dist/link")).unwrap();
-            assemble_launcher(&host, &root.join("dist"), &output, None).unwrap();
+            std::os::unix::fs::symlink("ivaldi.toml", root.join("dist/link"))?;
+            assemble_launcher(&host, &root.join("dist"), &output, None)?;
         }
-        assemble_launcher(&host, &root.join("dist"), &output, None).unwrap();
+        assemble_launcher(&host, &root.join("dist"), &output, None)?;
         fs::remove_dir_all(root).ok();
+        Ok(())
     }
 }

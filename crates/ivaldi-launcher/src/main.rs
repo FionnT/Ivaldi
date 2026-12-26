@@ -1,5 +1,5 @@
 use anyhow::{Context, Result};
-use std::path::PathBuf;
+use std::path::Path;
 use std::process::ExitCode;
 
 use ivaldi_core::{config, install, paths, payload, run};
@@ -33,10 +33,10 @@ fn run_elevated() -> i32 {
     1
 }
 
-fn load_runtime_settings(config_file: &PathBuf, extracted_root: &PathBuf) -> Result<Settings> {
+fn load_runtime_settings(config_file: &Path, extracted_root: &Path) -> Result<Settings> {
     let config = config::load_config(config_file)?;
     let mut settings = paths::set_platform_home(config)?;
-    settings.location = extracted_root.clone();
+    settings.location = extracted_root.to_path_buf();
     settings.dist = settings.app.join("dist");
     Ok(settings)
 }

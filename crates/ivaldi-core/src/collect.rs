@@ -27,11 +27,9 @@ pub fn collect_relative_paths(project: &Path, include: &[String], exclude: &[Str
         if matching_includes.is_empty() {
             continue;
         }
-        let most_specific_include = matching_includes
-            .iter()
-            .map(|rule| specificity(rule))
-            .max()
-            .expect("include matched");
+        let Some(most_specific_include) = matching_includes.iter().map(|rule| specificity(rule)).max() else {
+            continue;
+        };
 
         let mut matching_exclusions: Vec<&str> = Vec::new();
         let mut candidates: Vec<PathBuf> = vec![relative.clone()];
@@ -138,20 +136,22 @@ mod tests {
     use super::*;
 
     #[test]
-    fn matches_recursive_and_inline_double_star_patterns() {
-        let recursive = glob_to_regex("someproject/**/*").unwrap();
+    fn matches_recursive_and_inline_double_star_patterns() -> Result<(), Box<dyn std::error::Error>> {
+        let recursive = glob_to_regex("someproject/**/*")?;
         assert!(recursive.is_match("someproject/module.py"));
         assert!(recursive.is_match("someproject/storage/temp/__init__.py"));
-        let inline = glob_to_regex("someproject/storage/temp/**init**.py").unwrap();
+        let inline = glob_to_regex("someproject/storage/temp/**init**.py")?;
         assert!(inline.is_match("someproject/storage/temp/__init__.py"));
         assert!(!inline.is_match("someproject/storage/temp/cache.db"));
+        Ok(())
     }
 
     #[test]
-    fn ranks_specificity_like_python() {
+    fn ranks_specificity_like_python() -> Result<(), Box<dyn std::error::Error>> {
         let broad = specificity("someproject/storage/temp/*");
         let specific = specificity("someproject/storage/temp/**init**.py");
         assert!(specific > broad);
+        Ok(())
     }
 }
 
@@ -160,21 +160,22 @@ mod more_tests {
     use super::*;
 
     #[test]
-    fn handles_character_classes_errors_and_collection() {
+    fn handles_character_classes_errors_and_collection() -> Result<(), Box<dyn std::error::Error>> {
         let root = std::env::temp_dir().join(format!("ivaldi-collect-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
-        std::fs::create_dir_all(&root).unwrap();
-        std::fs::create_dir_all(root.join("pkg")).unwrap();
-        std::fs::write(root.join("pkg/a1.py"), "x").unwrap();
-        std::fs::write(root.join("pkg/b.py"), "x").unwrap();
-        std::fs::write(root.join("pkg/c.txt"), "x").unwrap();
-        let files = collect_relative_paths(&root, &["pkg/[ab]*.py".to_string()], &[]).unwrap();
+        std::fs::create_dir_all(&root)?;
+        std::fs::create_dir_all(root.join("pkg"))?;
+        std::fs::write(root.join("pkg/a1.py"), "x")?;
+        std::fs::write(root.join("pkg/b.py"), "x")?;
+        std::fs::write(root.join("pkg/c.txt"), "x")?;
+        let files = collect_relative_paths(&root, &["pkg/[ab]*.py".to_string()], &[])?;
         assert!(files.iter().any(|file| file == "pkg/a1.py"));
         assert!(files.iter().any(|file| file == "pkg/b.py"));
         assert!(!files.iter().any(|file| file == "pkg/c.txt"));
         assert!(collect_relative_paths(&root, &["[z-a]".to_string()], &[]).is_err());
-        assert!(glob_to_regex("a?c").unwrap().is_match("abc"));
+        assert!(glob_to_regex("a?c")?.is_match("abc"));
         let _ = collect_relative_paths(&root.join("missing"), &[], &[]);
         std::fs::remove_dir_all(root).ok();
+        Ok(())
     }
 }

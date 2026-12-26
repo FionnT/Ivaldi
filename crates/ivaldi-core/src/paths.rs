@@ -111,10 +111,8 @@ pub(crate) fn set_platform_home_for(
 }
 
 pub fn ensure_install_directories(settings: &mut Settings, bundled_dist: &Path, clean: bool) -> Result<()> {
-    if clean {
-        if settings.app.exists() {
-            std::fs::remove_dir_all(&settings.app).ok();
-        }
+    if clean && settings.app.exists() {
+        std::fs::remove_dir_all(&settings.app).ok();
     }
     std::fs::create_dir_all(&settings.app)?;
     std::fs::create_dir_all(&settings.exec)?;
@@ -167,35 +165,35 @@ pub fn copy_dir_recursive(source: &Path, destination: &Path) -> Result<()> {
 mod tests {
     use super::*;
 
-    fn config() -> Config {
-        crate::config::parse_config(
+    fn config() -> Result<Config, Box<dyn std::error::Error>> {
+        Ok(crate::config::parse_config(
             "mode = \"proxy\"\n[app]\nentrypoint = \"pkg:main\"\n[python]\nversion = \"3.14.5\"\n[darwin]\nlocation = \"example.app\"\nalias = \"example\"\n[linux]\nlocation = \"example\"\nalias = \"example\"\n[windows]\nlocation = \"Example\"\nalias = \"example\"\n",
-        )
-        .unwrap()
+        )?)
     }
 
     #[test]
-    fn resolves_platform_homes_for_all_systems() {
+    fn resolves_platform_homes_for_all_systems() -> Result<(), Box<dyn std::error::Error>> {
         let home = Path::new("/home/user");
         let env = |key: &str| match key {
             "LOCALAPPDATA" => Some(std::ffi::OsString::from("/local")),
             "XDG_DATA_HOME" => Some(std::ffi::OsString::from("/data")),
             _ => None,
         };
-        let darwin = set_platform_home_for(config(), "Darwin", home, &env).unwrap();
+        let darwin = set_platform_home_for(config()?, "Darwin", home, &env)?;
         assert_eq_suffix(&darwin.app, "Library/Application Support/example.app");
         assert_eq!(darwin.python, darwin.venv.join("bin/python"));
-        let windows = set_platform_home_for(config(), "Windows", home, &env).unwrap();
+        let windows = set_platform_home_for(config()?, "Windows", home, &env)?;
         assert_eq!(windows.app, PathBuf::from("/local/Programs/example.app"));
         assert_eq!(windows.python, windows.venv_scripts());
-        let linux = set_platform_home_for(config(), "Linux", home, &env).unwrap();
+        let linux = set_platform_home_for(config()?, "Linux", home, &env)?;
         assert_eq!(linux.app, PathBuf::from("/data/example.app"));
         let no_env = |_: &str| None;
-        let linux_default = set_platform_home_for(config(), "Linux", home, &no_env).unwrap();
+        let linux_default = set_platform_home_for(config()?, "Linux", home, &no_env)?;
         assert_eq_suffix(&linux_default.app, ".local/share/example.app");
-        let windows_default = set_platform_home_for(config(), "Windows", home, &no_env).unwrap();
+        let windows_default = set_platform_home_for(config()?, "Windows", home, &no_env)?;
         assert_eq!(windows_default.app, PathBuf::from("/home/user/AppData/Local/Programs/example.app"));
-        assert!(set_platform_home_for(config(), "Plan9", home, &no_env).is_err());
+        assert!(set_platform_home_for(config()?, "Plan9", home, &no_env).is_err());
+        Ok(())
     }
 
     trait TestPaths {
@@ -212,8 +210,8 @@ mod tests {
     }
 
     #[test]
-    fn resolves_home_and_copy_directories() {
-        assert!(home_dir().is_absolute() || home_dir() == PathBuf::from("."));
+    fn resolves_home_and_copy_directories() -> Result<(), Box<dyn std::error::Error>> {
+        assert!(home_dir().is_absolute() || home_dir() == Path::new("."));
         #[cfg(unix)]
         {
             assert!(user_home_from_passwd(0).is_some());
@@ -225,21 +223,22 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
         let source = root.join("source");
         let destination = root.join("destination");
-        std::fs::create_dir_all(source.join("nested")).unwrap();
-        std::fs::write(source.join("nested/file.txt"), "data").unwrap();
-        copy_dir_recursive(&source, &destination).unwrap();
-        assert_eq!(std::fs::read_to_string(destination.join("nested/file.txt")).unwrap(), "data");
+        std::fs::create_dir_all(source.join("nested"))?;
+        std::fs::write(source.join("nested/file.txt"), "data")?;
+        copy_dir_recursive(&source, &destination)?;
+        assert_eq!(std::fs::read_to_string(destination.join("nested/file.txt"))?, "data");
         #[cfg(unix)]
         {
-            std::os::unix::fs::symlink("nested/file.txt", source.join("link")).unwrap();
-            copy_dir_recursive(&source, &root.join("destination2")).unwrap();
-            assert!(root.join("destination2/link").symlink_metadata().unwrap().file_type().is_symlink());
+            std::os::unix::fs::symlink("nested/file.txt", source.join("link"))?;
+            copy_dir_recursive(&source, &root.join("destination2"))?;
+            assert!(root.join("destination2/link").symlink_metadata()?.file_type().is_symlink());
         }
         std::fs::remove_dir_all(root).ok();
+        Ok(())
     }
 
     #[test]
-    fn ensures_install_directories_and_copies_payload() {
+    fn ensures_install_directories_and_copies_payload() -> Result<(), Box<dyn std::error::Error>> {
         let root = std::env::temp_dir().join(format!("ivaldi-install-dirs-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let home = root.join("home");
@@ -248,25 +247,26 @@ mod tests {
             "XDG_DATA_HOME" => Some(root.join("data").into_os_string()),
             _ => None,
         };
-        let _ = set_platform_home_for(config(), "Windows", &home, &settings_home).unwrap();
-        let _ = set_platform_home_for(config(), "Linux", &home, &settings_home).unwrap();
-        let mut settings = set_platform_home_for(config(), "Darwin", &home, &settings_home).unwrap();
+        let _ = set_platform_home_for(config()?, "Windows", &home, &settings_home)?;
+        let _ = set_platform_home_for(config()?, "Linux", &home, &settings_home)?;
+        let mut settings = set_platform_home_for(config()?, "Darwin", &home, &settings_home)?;
         let bundled = root.join("bundle/dist");
-        std::fs::create_dir_all(&bundled).unwrap();
-        std::fs::write(bundled.join("ivaldi.toml"), "[app]\n").unwrap();
-        ensure_install_directories(&mut settings, &bundled, true).unwrap();
+        std::fs::create_dir_all(&bundled)?;
+        std::fs::write(bundled.join("ivaldi.toml"), "[app]\n")?;
+        ensure_install_directories(&mut settings, &bundled, true)?;
         assert!(settings.dist.join("ivaldi.toml").is_file());
-        assert!(settings.app.join(".dist.tmp").exists() == false);
+        assert!(!settings.app.join(".dist.tmp").exists());
         let current_dist = settings.dist.clone();
-        ensure_install_directories(&mut settings, &current_dist, false).unwrap();
+        ensure_install_directories(&mut settings, &current_dist, false)?;
         let missing = root.join("missing");
         assert!(ensure_install_directories(&mut settings, &missing, false).is_err());
-        let _ = set_platform_home_for(config(), "Plan9", &home, &settings_home);
+        let _ = set_platform_home_for(config()?, "Plan9", &home, &settings_home);
         std::fs::remove_dir_all(root).ok();
+        Ok(())
     }
 
     #[test]
-    fn covers_sudo_home_and_directory_replacement() {
+    fn covers_sudo_home_and_directory_replacement() -> Result<(), Box<dyn std::error::Error>> {
         let uid = unsafe { libc::getuid() };
         std::env::set_var("SUDO_UID", uid.to_string());
         let _ = home_dir();
@@ -275,18 +275,19 @@ mod tests {
         let root = std::env::temp_dir().join(format!("ivaldi-install-replace-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let home = root.join("home");
-        let mut settings = set_platform_home_for(config(), "Darwin", &home, &|_| None).unwrap();
+        let mut settings = set_platform_home_for(config()?, "Darwin", &home, &|_| None)?;
         let bundled = root.join("bundle");
-        std::fs::create_dir_all(&bundled).unwrap();
-        std::fs::write(bundled.join("ivaldi.toml"), "[app]\n").unwrap();
-        ensure_install_directories(&mut settings, &bundled, false).unwrap();
-        std::fs::create_dir_all(settings.app.join(".dist.tmp")).unwrap();
-        std::fs::write(settings.app.join(".dist.tmp/old"), "x").unwrap();
+        std::fs::create_dir_all(&bundled)?;
+        std::fs::write(bundled.join("ivaldi.toml"), "[app]\n")?;
+        ensure_install_directories(&mut settings, &bundled, false)?;
+        std::fs::create_dir_all(settings.app.join(".dist.tmp"))?;
+        std::fs::write(settings.app.join(".dist.tmp/old"), "x")?;
         let bundled2 = root.join("bundle2");
-        std::fs::create_dir_all(&bundled2).unwrap();
-        std::fs::write(bundled2.join("ivaldi.toml"), "[app]\n").unwrap();
-        ensure_install_directories(&mut settings, &bundled2, false).unwrap();
+        std::fs::create_dir_all(&bundled2)?;
+        std::fs::write(bundled2.join("ivaldi.toml"), "[app]\n")?;
+        ensure_install_directories(&mut settings, &bundled2, false)?;
         assert!(settings.app.join("dist/ivaldi.toml").is_file());
         std::fs::remove_dir_all(root).ok();
+        Ok(())
     }
 }

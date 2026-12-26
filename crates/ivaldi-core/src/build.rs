@@ -137,39 +137,40 @@ mod tests {
     use std::io::Write;
     use zip::write::SimpleFileOptions;
 
-    fn temp_dir(name: &str) -> std::path::PathBuf {
+    fn temp_dir(name: &str) -> Result<std::path::PathBuf, Box<dyn std::error::Error>> {
         let dir = std::env::temp_dir().join(format!("ivaldi-build-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
-        dir
+        fs::create_dir_all(&dir)?;
+        Ok(dir)
     }
 
     #[test]
-    fn prepares_build_and_collects_extras() {
-        let root = temp_dir("prepare");
+    fn prepares_build_and_collects_extras() -> Result<(), Box<dyn std::error::Error>> {
+        let root = temp_dir("prepare")?;
         let project = root.join("project");
         let stage = root.join("stage");
         let dist = root.join("dist");
-        fs::create_dir_all(&project).unwrap();
-        fs::create_dir_all(&stage).unwrap();
-        fs::create_dir_all(&dist).unwrap();
-        fs::write(project.join("ivaldi.toml"), "[app]\n").unwrap();
-        fs::write(stage.join("stale"), "x").unwrap();
-        fs::write(dist.join("stale"), "x").unwrap();
-        prepare_build(&project, &stage, &dist).unwrap();
+        fs::create_dir_all(&project)?;
+        fs::create_dir_all(&stage)?;
+        fs::create_dir_all(&dist)?;
+        fs::write(project.join("ivaldi.toml"), "[app]\n")?;
+        fs::write(stage.join("stale"), "x")?;
+        fs::write(dist.join("stale"), "x")?;
+        prepare_build(&project, &stage, &dist)?;
         assert!(stage.join(".gitkeep").is_file());
         assert!(dist.join("ivaldi.toml").is_file());
         assert!(!stage.join("stale").exists());
 
         let pyproject = stage.join("pyproject.toml");
-        fs::write(&pyproject, "[project.optional-dependencies]\nserver=[]\nreports=[]\n").unwrap();
-        assert_eq!(get_configured_extras(&stage, false).unwrap(), Vec::<String>::new());
-        assert_eq!(get_configured_extras(&stage, true).unwrap(), vec!["reports".to_string(), "server".to_string()]);
+        fs::write(&pyproject, "[project.optional-dependencies]\nserver=[]\nreports=[]\n")?;
+        assert_eq!(get_configured_extras(&stage, false)?, Vec::<String>::new());
+        assert_eq!(get_configured_extras(&stage, true)?, vec!["reports".to_string(), "server".to_string()]);
         fs::remove_dir_all(root).ok();
+        Ok(())
     }
 
     #[test]
-    fn computes_executable_names_and_commands() {
+    fn computes_executable_names_and_commands() -> Result<(), Box<dyn std::error::Error>> {
         assert_eq!(get_executable_name(Some("app"), Some("App"), "project", false), "app");
         assert_eq!(get_executable_name(None, Some("App"), "project", false), "App");
         assert_eq!(get_executable_name(None, None, "project", true), "project.exe");
@@ -179,57 +180,60 @@ mod tests {
         assert_eq!(command[1], "--native-tls");
         assert!(command.contains(&"--isolated".to_string()));
         assert!(command.contains(&"req".to_string()));
-        assert_eq!(command.last().unwrap(), "dist");
+        assert_eq!(command.last().map(String::as_str), Some("dist"));
+        Ok(())
     }
 
     #[test]
-    fn resolves_wheel_requirements_and_extras() {
-        let root = temp_dir("wheel");
+    fn resolves_wheel_requirements_and_extras() -> Result<(), Box<dyn std::error::Error>> {
+        let root = temp_dir("wheel")?;
         let wheel = root.join("demo-1.0-py3-none-any.whl");
-        let mut archive = zip::ZipWriter::new(fs::File::create(&wheel).unwrap());
-        archive.start_file("demo-1.0.dist-info/METADATA", SimpleFileOptions::default()).unwrap();
-        archive.write_all(b"Metadata-Version: 2.5\nProvides-Extra: reports\nProvides-Extra: server\n").unwrap();
-        archive.finish().unwrap();
-        let plain = wheel_requirement(&wheel, false).unwrap();
-        assert_eq!(plain, wheel.canonicalize().unwrap().to_string_lossy());
-        let extras = wheel_requirement(&wheel, true).unwrap();
+        let mut archive = zip::ZipWriter::new(fs::File::create(&wheel)?);
+        archive.start_file("demo-1.0.dist-info/METADATA", SimpleFileOptions::default())?;
+        archive.write_all(b"Metadata-Version: 2.5\nProvides-Extra: reports\nProvides-Extra: server\n")?;
+        archive.finish()?;
+        let plain = wheel_requirement(&wheel, false)?;
+        assert_eq!(plain, wheel.canonicalize()?.to_string_lossy());
+        let extras = wheel_requirement(&wheel, true)?;
         assert!(extras.ends_with("[reports,server]"));
 
         let ambiguous = root.join("ambiguous.whl");
-        let mut archive = zip::ZipWriter::new(fs::File::create(&ambiguous).unwrap());
-        archive.start_file("one.dist-info/METADATA", SimpleFileOptions::default()).unwrap();
-        archive.write_all(b"Name: one\n").unwrap();
-        archive.start_file("two.dist-info/METADATA", SimpleFileOptions::default()).unwrap();
-        archive.write_all(b"Name: two\n").unwrap();
-        archive.finish().unwrap();
+        let mut archive = zip::ZipWriter::new(fs::File::create(&ambiguous)?);
+        archive.start_file("one.dist-info/METADATA", SimpleFileOptions::default())?;
+        archive.write_all(b"Name: one\n")?;
+        archive.start_file("two.dist-info/METADATA", SimpleFileOptions::default())?;
+        archive.write_all(b"Name: two\n")?;
+        archive.finish()?;
         assert!(wheel_requirement(&ambiguous, true).is_err());
         fs::remove_dir_all(root).ok();
+        Ok(())
     }
 
     #[cfg(unix)]
     #[test]
-    fn builds_wheel_using_external_command() {
+    fn builds_wheel_using_external_command() -> Result<(), Box<dyn std::error::Error>> {
         use std::os::unix::fs::PermissionsExt;
-        let root = temp_dir("uv");
+        let root = temp_dir("uv")?;
         let stage = root.join("stage");
         let dist = root.join("dist");
-        fs::create_dir_all(&stage).unwrap();
-        fs::create_dir_all(&dist).unwrap();
+        fs::create_dir_all(&stage)?;
+        fs::create_dir_all(&dist)?;
         let script = root.join("uv");
         fs::write(
             &script,
             format!("#!/bin/sh\ntouch '{}'\n", dist.join("demo-1.0-py3-none-any.whl").display()),
         )
-        .unwrap();
-        fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
-        let wheel = build_project_wheel(&script, &stage, &dist).unwrap();
+        ?;
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o755))?;
+        let wheel = build_project_wheel(&script, &stage, &dist)?;
         assert_eq!(wheel, "demo-1.0-py3-none-any.whl");
-        assert_eq!(fs::read_to_string(dist.join(".ivaldi-wheel")).unwrap(), wheel);
+        assert_eq!(fs::read_to_string(dist.join(".ivaldi-wheel"))?, wheel);
 
         let failing = root.join("uv-fail");
-        fs::write(&failing, "#!/bin/sh\nexit 3\n").unwrap();
-        fs::set_permissions(&failing, fs::Permissions::from_mode(0o755)).unwrap();
+        fs::write(&failing, "#!/bin/sh\nexit 3\n")?;
+        fs::set_permissions(&failing, fs::Permissions::from_mode(0o755))?;
         assert!(build_project_wheel(&failing, &stage, &dist).is_err());
         fs::remove_dir_all(root).ok();
+        Ok(())
     }
 }
