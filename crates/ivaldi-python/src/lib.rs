@@ -6,7 +6,7 @@ use std::path::Path;
 
 use ivaldi_core::assemble::assemble_launcher as core_assemble_launcher;
 use ivaldi_core::build::{
-    dependency_wheel_command as core_dependency_wheel_command, get_configured_extras as core_get_configured_extras,
+    build_project_wheel as core_build_project_wheel, dependency_wheel_command as core_dependency_wheel_command, get_configured_extras as core_get_configured_extras,
     get_executable_name as core_get_executable_name, prepare_build as core_prepare_build, wheel_requirement as core_wheel_requirement,
 };
 use ivaldi_core::collect::collect_relative_paths;
@@ -14,8 +14,8 @@ use ivaldi_core::config::{load_config, validate_location as core_validate_locati
 use ivaldi_core::install::{install_all as core_install_all, is_installed as core_is_installed, uninstall as core_uninstall};
 use ivaldi_core::paths::set_platform_home;
 use ivaldi_core::settings::{
-    check_application_location, format_toml_key as core_format_toml_key, format_toml_value as core_format_toml_value,
-    is_installed_paths, platform_directories,
+    check_application_location, extract_pyproject_config_json, format_toml_key as core_format_toml_key, format_toml_value as core_format_toml_value,
+    is_installed_paths, parse_settings_json, platform_directories, write_ivaldi_config_json,
 };
 use ivaldi_core::version::resolve_project_version;
 
@@ -122,6 +122,11 @@ fn prepare_build(project: &str, stage: &str, dist: &str) -> PyResult<()> {
 }
 
 #[pyfunction]
+fn build_project_wheel(uv: &str, stage: &str, dist: &str) -> PyResult<String> {
+    core_build_project_wheel(Path::new(uv), Path::new(stage), Path::new(dist)).map_err(to_py_error)
+}
+
+#[pyfunction]
 fn configured_extras(stage: &str, all_extras: bool) -> PyResult<Vec<String>> {
     core_get_configured_extras(Path::new(stage), all_extras).map_err(to_py_error)
 }
@@ -177,6 +182,21 @@ fn check_application_location_rs(location: &str) -> PyResult<()> {
 #[pyfunction]
 fn is_installed_paths_rs(app: &str, dist: &str) -> bool {
     is_installed_paths(Path::new(app), Path::new(dist))
+}
+
+#[pyfunction]
+fn parse_settings_json_rs(config_path: &str, system: &str) -> PyResult<String> {
+    parse_settings_json(Path::new(config_path), system).map_err(to_py_error)
+}
+
+#[pyfunction]
+fn write_ivaldi_config_json_rs(json_config: &str, destination: &str, schema_url: &str) -> PyResult<()> {
+    write_ivaldi_config_json(json_config, Path::new(destination), schema_url).map_err(to_py_error)
+}
+
+#[pyfunction]
+fn extract_pyproject_config_json_rs(pyproject: &str, destination: &str, schema_url: &str) -> PyResult<bool> {
+    extract_pyproject_config_json(Path::new(pyproject), Path::new(destination), schema_url).map_err(to_py_error)
 }
 
 #[pyfunction]
@@ -338,6 +358,7 @@ fn _ivaldi(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(project_version, m)?)?;
     m.add_function(wrap_pyfunction!(collect_files, m)?)?;
     m.add_function(wrap_pyfunction!(prepare_build, m)?)?;
+    m.add_function(wrap_pyfunction!(build_project_wheel, m)?)?;
     m.add_function(wrap_pyfunction!(configured_extras, m)?)?;
     m.add_function(wrap_pyfunction!(executable_name, m)?)?;
     m.add_function(wrap_pyfunction!(dependency_wheel_command, m)?)?;
@@ -347,6 +368,9 @@ fn _ivaldi(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(platform_directories_json, m)?)?;
     m.add_function(wrap_pyfunction!(check_application_location_rs, m)?)?;
     m.add_function(wrap_pyfunction!(is_installed_paths_rs, m)?)?;
+    m.add_function(wrap_pyfunction!(parse_settings_json_rs, m)?)?;
+    m.add_function(wrap_pyfunction!(write_ivaldi_config_json_rs, m)?)?;
+    m.add_function(wrap_pyfunction!(extract_pyproject_config_json_rs, m)?)?;
     m.add_function(wrap_pyfunction!(version, m)?)?;
     m.add_function(wrap_pyfunction!(main, m)?)?;
     m.add_function(wrap_pyfunction!(build, m)?)?;

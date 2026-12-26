@@ -119,16 +119,25 @@ def append_toml_table(lines: list[str], path: tuple[str, ...], values: dict[str,
 
 def write_ivaldi_config(config: dict[str, Any], destination: Path) -> Path:
     """Write an extracted ``tool.ivaldi`` table as standalone TOML."""
-    lines = [f"#:schema {SCHEMA_URL}", GENERATED_CONFIG_HEADER, ""]
-    append_toml_table(lines, (), config)
-    content = "\n".join(lines).rstrip()
-    destination.write_text(f"{content}\n", encoding="utf-8")
+    if _rust_core is not None:
+        _rust_core.write_ivaldi_config_json_rs(json.dumps(config, ensure_ascii=False), str(destination), SCHEMA_URL)
+    else:
+        lines = [f"#:schema {SCHEMA_URL}", GENERATED_CONFIG_HEADER, ""]
+        append_toml_table(lines, (), config)
+        content = "\n".join(lines).rstrip()
+        destination.write_text(f"{content}\n", encoding="utf-8")
     logger.info("Generated %s from pyproject.toml", destination)
     return destination
 
 
 def extract_pyproject_config(pyproject: Path) -> Path | None:
     """Extract ``tool.ivaldi`` from a pyproject file when configured."""
+    if _rust_core is not None:
+        destination = pyproject.parent / "ivaldi.toml"
+        if _rust_core.extract_pyproject_config_json_rs(str(pyproject), str(destination), SCHEMA_URL):
+            logger.info("Generated %s from pyproject.toml", destination)
+            return destination
+        return None
     if not pyproject.is_file():
         return None
     with open(pyproject, "rb") as file:
@@ -171,6 +180,33 @@ def handle_required_settings(settings: Settings):
 
 
 def parse_settings(config_file: Path, project_folder: Path, dist: Path, stage: Path | None, output: Path | None) -> Settings:
+    if _rust_core is not None:
+        try:
+            data = json.loads(_rust_core.parse_settings_json_rs(str(config_file), platform.system().lower()))
+        except ValueError as error:
+            message = str(error)
+            if "unexpected keyword argument" in message:
+                raise KeyError(message) from None
+            raise ValueError(message) from None
+        dirs = Directories(project=project_folder, dist=dist, stage=stage, output=output)
+        app = App(**data["app"])
+        uv = UV(**data["uv"])
+        uvx = UVX(**data["uvx"])
+        python = Python(**data["python"])
+        nuitka = Nuitka(**data["nuitka"])
+        run_platform = Platform(**data["platform"])
+        settings = Settings(
+            mode=data["mode"],
+            app=app,
+            python=python,
+            uv=uv,
+            uvx=uvx,
+            nuitka=nuitka,
+            dirs=dirs,
+            platform=run_platform,
+        )
+        handle_required_settings(settings)
+        return settings
     with open(config_file, "rb") as f:
         config = tomllib.load(f)
 
@@ -200,7 +236,6 @@ def parse_settings(config_file: Path, project_folder: Path, dist: Path, stage: P
         handle_required_settings(settings)
 
         return settings
-
 
 def load_settings(location: Path, build: bool = False) -> Settings:
 

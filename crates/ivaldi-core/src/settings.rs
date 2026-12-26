@@ -144,3 +144,351 @@ mod tests {
         std::fs::remove_dir_all(root).ok();
     }
 }
+
+use serde::Serialize;
+use serde_json::{json, Map, Value};
+use std::collections::HashMap;
+
+#[derive(Debug, Serialize)]
+pub struct ParsedSettings {
+    pub mode: String,
+    pub app: AppSettings,
+    pub uv: UvSettings,
+    pub uvx: UvxSettings,
+    pub python: PythonSettings,
+    pub poetry: PoetrySettings,
+    pub nuitka: NuitkaSettings,
+    pub platform: PlatformSettings,
+}
+
+#[derive(Debug, Serialize)]
+pub struct AppBuildSettings {
+    pub include_wheels: bool,
+    pub all_extras: bool,
+}
+
+#[derive(Debug, Serialize)]
+pub struct AppInstallSettings {
+    pub strict: bool,
+    pub exact: bool,
+    pub compile_bytecode: bool,
+}
+
+#[derive(Debug, Serialize)]
+pub struct AppSettings {
+    pub version: String,
+    pub entrypoint: Option<String>,
+    pub include: Vec<String>,
+    pub exclude: Vec<String>,
+    pub build: AppBuildSettings,
+    pub install: AppInstallSettings,
+}
+
+#[derive(Debug, Serialize)]
+pub struct UvSettings {
+    pub location: Option<String>,
+    pub entrypoint: Option<String>,
+    pub version: String,
+    pub repo: String,
+    pub install_args: Vec<String>,
+    pub build_args: Vec<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct UvxSettings {
+    pub build_args: Vec<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct PythonSettings {
+    pub version: Option<String>,
+    pub install_args: Vec<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct PoetrySettings {
+    pub version: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct NuitkaSettings {
+    pub build_args: Vec<String>,
+    pub company_name: Option<String>,
+    pub product_name: Option<String>,
+    pub file_description: Option<String>,
+    pub icon: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct PlatformSettings {
+    pub name: Option<String>,
+    pub location: Option<String>,
+    pub alias: Option<String>,
+    pub add_to_path: bool,
+    pub admin: serde_json::Value,
+}
+
+fn string_array(table: &toml::Value, key: &str, default: Vec<String>) -> Result<Vec<String>> {
+    match table.get(key) {
+        None => Ok(default),
+        Some(toml::Value::Array(values)) => values
+            .iter()
+            .map(|value| value.as_str().map(str::to_string).ok_or_else(|| anyhow::anyhow!("{key} must contain strings")))
+            .collect(),
+        Some(_) => bail!("{key} must be an array of strings"),
+    }
+}
+
+fn optional_string(table: &toml::Value, key: &str) -> Result<Option<String>> {
+    match table.get(key) {
+        None => Ok(None),
+        Some(toml::Value::String(value)) => Ok(Some(value.clone())),
+        Some(_) => bail!("{key} must be a string"),
+    }
+}
+
+fn bool_value(table: &toml::Value, key: &str, default: bool) -> Result<bool> {
+    match table.get(key) {
+        None => Ok(default),
+        Some(toml::Value::Boolean(value)) => Ok(*value),
+        Some(_) => bail!("{key} must be a boolean"),
+    }
+}
+
+fn check_keys(table: &toml::Value, allowed: &[&str], prefix: &str) -> Result<()> {
+    let Some(table) = table.as_table() else { return Ok(()); };
+    for key in table.keys() {
+        if !allowed.contains(&key.as_str()) {
+            bail!("{prefix}.__init__() got an unexpected keyword argument '{key}'");
+        }
+    }
+    Ok(())
+}
+
+pub fn parse_settings_json(config_path: &Path, system: &str) -> Result<String> {
+    let content = std::fs::read_to_string(config_path)?;
+    let root: toml::Value = toml::from_str(&content)?;
+    let empty = toml::Value::Table(toml::map::Map::new());
+    let app = root.get("app").unwrap_or(&empty);
+    check_keys(app, &["version", "entrypoint", "include", "exclude", "build", "install"], "app")?;
+    let app_build = app.get("build").unwrap_or(&empty);
+    check_keys(app_build, &["include_wheels", "all_extras"], "app.build")?;
+    let app_install = app.get("install").unwrap_or(&empty);
+    check_keys(app_install, &["strict", "exact", "compile_bytecode"], "app.install")?;
+    let uv = root.get("uv").unwrap_or(&empty);
+    check_keys(uv, &["location", "entrypoint", "version", "repo", "install_args", "build_args"], "uv")?;
+    let uvx = root.get("uvx").unwrap_or(&empty);
+    check_keys(uvx, &["build_args"], "uvx")?;
+    let python = root.get("python").unwrap_or(&empty);
+    check_keys(python, &["version", "install_args"], "python")?;
+    let poetry = root.get("poetry").unwrap_or(&empty);
+    check_keys(poetry, &["version"], "poetry")?;
+    let nuitka = root.get("nuitka").unwrap_or(&empty);
+    check_keys(nuitka, &["build_args", "company-name", "product-name", "file-description", "icon", "company_name", "product_name", "file_description"], "nuitka")?;
+    let platform = root.get(system.to_ascii_lowercase().as_str()).unwrap_or(&empty);
+    check_keys(platform, &["name", "location", "alias", "add_to_path", "admin"], "platform")?;
+
+    let mode = optional_string(&root, "mode")?.unwrap_or_else(|| "proxy".to_string());
+    if mode != "proxy" && mode != "executor" {
+        bail!("mode must be 'proxy' or 'executor'");
+    }
+    let default_exclude = vec![
+        "**/__pycache__/**".to_string(),
+        ".venv/**/*".to_string(),
+        ".git/**/*".to_string(),
+        "**/tests/**".to_string(),
+        "**/*.pyc".to_string(),
+        "**/*.pyo".to_string(),
+        "**/*.pyd".to_string(),
+    ];
+    let app_settings = AppSettings {
+        version: optional_string(app, "version")?.unwrap_or_else(|| "0.0.1".to_string()),
+        entrypoint: optional_string(app, "entrypoint")?,
+        include: string_array(app, "include", Vec::new())?,
+        exclude: string_array(app, "exclude", default_exclude)?,
+        build: AppBuildSettings {
+            include_wheels: bool_value(app_build, "include_wheels", false)?,
+            all_extras: bool_value(app_build, "all_extras", false)?,
+        },
+        install: AppInstallSettings {
+            strict: bool_value(app_install, "strict", false)?,
+            exact: bool_value(app_install, "exact", false)?,
+            compile_bytecode: bool_value(app_install, "compile_bytecode", true)?,
+        },
+    };
+    let default_uv_install = vec![
+        "--no-break-system-packages".to_string(),
+        "--no-editable".to_string(),
+        "--reinstall".to_string(),
+        "--no-sources".to_string(),
+        "-q".to_string(),
+        "--no-config".to_string(),
+        "--no-cache".to_string(),
+        "--compile-bytecode".to_string(),
+    ];
+    let uv_version = optional_string(uv, "version")?.unwrap_or_else(|| "latest".to_string()).replace('/', "");
+    let uv_repo = optional_string(uv, "repo")?.unwrap_or_else(|| "https://releases.astral.sh/github/uv/releases/download".to_string());
+    let uv_repo = uv_repo.trim_end_matches('/').to_string();
+    let python_install_default = vec!["--no-registry".to_string(), "-q".to_string(), "--no-config".to_string(), "--no-bin".to_string()];
+    let python_settings = PythonSettings {
+        version: optional_string(python, "version")?,
+        install_args: string_array(python, "install_args", python_install_default)?,
+    };
+    let nuitka_default_args = vec![
+        "--nofollow-import-to=*.tests".to_string(),
+        "--nofollow-import-to=tests".to_string(),
+        "--nofollow-import-to=*.benchmarks".to_string(),
+        "--nofollow-import-to=_decimal".to_string(),
+        "--assume-yes-for-downloads".to_string(),
+        "--remove-output".to_string(),
+        "--no-prefer-source-code".to_string(),
+        "--static-libpython=no".to_string(),
+        "--onefile-no-compression".to_string(),
+    ];
+    let get_nuitka = |names: &[&str]| -> Option<String> {
+        for name in names {
+            if let Some(value) = nuitka.get(*name).and_then(|value| value.as_str()) {
+                return Some(value.to_string());
+            }
+        }
+        None
+    };
+    let add_to_path = bool_value(platform, "add_to_path", true)?;
+    let admin = match platform.get("admin") {
+        None => json!(false),
+        Some(toml::Value::Boolean(value)) => json!(*value),
+        Some(toml::Value::String(value)) => match value.to_ascii_lowercase().as_str() {
+            "true" => json!(true),
+            "false" => json!(false),
+            "install" => json!("install"),
+            "run" => json!("run"),
+            _ => bail!("platform.admin must be true, false, 'run', or 'install'"),
+        },
+        Some(_) => bail!("platform.admin must be true, false, 'run', or 'install'"),
+    };
+    let parsed = ParsedSettings {
+        mode,
+        app: app_settings,
+        uv: UvSettings {
+            location: optional_string(uv, "location")?,
+            entrypoint: optional_string(uv, "entrypoint")?,
+            version: uv_version,
+            repo: uv_repo,
+            install_args: string_array(uv, "install_args", default_uv_install)?,
+            build_args: string_array(uv, "build_args", Vec::new())?,
+        },
+        uvx: UvxSettings { build_args: string_array(uvx, "build_args", Vec::new())? },
+        python: python_settings,
+        poetry: PoetrySettings { version: optional_string(poetry, "version")? },
+        nuitka: NuitkaSettings {
+            build_args: string_array(nuitka, "build_args", nuitka_default_args)?,
+            company_name: get_nuitka(&["company-name", "company_name"]),
+            product_name: get_nuitka(&["product-name", "product_name"]),
+            file_description: get_nuitka(&["file-description", "file_description"]),
+            icon: get_nuitka(&["icon"]),
+        },
+        platform: PlatformSettings {
+            name: optional_string(platform, "name")?,
+            location: optional_string(platform, "location")?,
+            alias: optional_string(platform, "alias")?,
+            add_to_path,
+            admin,
+        },
+    };
+
+    let mut missing = Vec::new();
+    if parsed.app.entrypoint.as_deref().unwrap_or("").is_empty() {
+        missing.push("app.entrypoint");
+    }
+    if parsed.python.version.as_deref().unwrap_or("").is_empty() {
+        missing.push("python.version");
+    }
+    if parsed.platform.location.as_deref().unwrap_or("").is_empty() {
+        missing.push("platform.location");
+    }
+    if parsed.platform.add_to_path && parsed.platform.alias.as_deref().unwrap_or("").is_empty() {
+        missing.push("platform.alias");
+    }
+    if !missing.is_empty() {
+        let system_label = system.to_ascii_lowercase();
+        let message = missing
+            .iter()
+            .map(|item| if item.starts_with("platform.") && item != &"platform.location" { format!("{system_label}.alias") } else { item.to_string() })
+            .collect::<Vec<_>>()
+            .join(", ");
+        bail!("Missing required Ivaldi setting(s): {message}");
+    }
+    serde_json::to_string(&parsed).map_err(Into::into)
+}
+
+fn toml_to_json(value: &toml::Value) -> Value {
+    match value {
+        toml::Value::String(value) => Value::String(value.clone()),
+        toml::Value::Integer(value) => json!(value),
+        toml::Value::Float(value) => json!(value),
+        toml::Value::Boolean(value) => json!(value),
+        toml::Value::Datetime(value) => Value::String(value.to_string()),
+        toml::Value::Array(values) => Value::Array(values.iter().map(toml_to_json).collect()),
+        toml::Value::Table(table) => {
+            let mut map = Map::new();
+            for (key, value) in table {
+                map.insert(key.clone(), toml_to_json(value));
+            }
+            Value::Object(map)
+        }
+    }
+}
+
+fn append_toml_table(lines: &mut Vec<String>, path: &[String], values: &Map<String, Value>) -> Result<()> {
+    let scalars: Vec<(&String, &Value)> = values.iter().filter(|(_, value)| !value.is_object()).collect();
+    let nested: Vec<(&String, &Value)> = values.iter().filter(|(_, value)| value.is_object()).collect();
+    if !path.is_empty() {
+        lines.push(format!("[{}]", path.iter().map(|part| format_toml_key(part)).collect::<Vec<_>>().join(".")));
+    }
+    for (key, value) in scalars {
+        lines.push(format!("{} = {}", format_toml_key(key), format_toml_value(value)?));
+    }
+    for (key, value) in nested {
+        if lines.last().is_some_and(|line| !line.is_empty()) {
+            lines.push(String::new());
+        }
+        let mut next = path.to_vec();
+        next.push(key.clone());
+        append_toml_table(lines, &next, value.as_object().unwrap())?;
+    }
+    Ok(())
+}
+
+pub fn write_ivaldi_config_json(json_config: &str, destination: &Path, schema_url: &str) -> Result<()> {
+    let value: Value = serde_json::from_str(json_config)?;
+    let object = value.as_object().ok_or_else(|| anyhow::anyhow!("configuration must be an object"))?;
+    let mut lines = vec![
+        format!("#:schema {schema_url}"),
+        "# Generated from [tool.ivaldi] in pyproject.toml".to_string(),
+        String::new(),
+    ];
+    append_toml_table(&mut lines, &[], object)?;
+    let content = lines.join("\n").trim_end_matches('\n').to_string();
+    std::fs::write(destination, format!("{content}\n"))?;
+    Ok(())
+}
+
+pub fn extract_pyproject_config_json(pyproject: &Path, destination: &Path, schema_url: &str) -> Result<bool> {
+    if !pyproject.is_file() {
+        return Ok(false);
+    }
+    let content = std::fs::read_to_string(pyproject)?;
+    let root: toml::Value = toml::from_str(&content)?;
+    let Some(config) = root.get("tool").and_then(|value| value.get("ivaldi")) else {
+        return Ok(false);
+    };
+    if !config.is_table() {
+        return Ok(false);
+    }
+    let json_value = toml_to_json(config);
+    write_ivaldi_config_json(&serde_json::to_string(&json_value)?, destination, schema_url)?;
+    Ok(true)
+}
+
+#[allow(dead_code)]
+fn _unused_map(_: HashMap<String, String>) {}

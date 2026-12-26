@@ -102,3 +102,31 @@ pub fn wheel_requirement(wheel: &Path, all_extras: bool) -> Result<String> {
     Ok(requirement)
 }
 
+
+pub fn build_project_wheel(uv: &Path, stage: &Path, dist: &Path) -> Result<String> {
+    fs::create_dir_all(dist)?;
+    let output = std::process::Command::new(uv)
+        .arg("build")
+        .arg("--wheel")
+        .arg("--out-dir")
+        .arg(dist)
+        .arg(stage)
+        .output()
+        .with_context(|| format!("could not run {}", uv.display()))?;
+    if !output.status.success() {
+        anyhow::bail!(
+            "Project wheel build failed - exited with code {}",
+            output.status.code().unwrap_or(1)
+        );
+    }
+    let mut wheels: Vec<std::path::PathBuf> = fs::read_dir(dist)?
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| path.extension().and_then(|value| value.to_str()) == Some("whl"))
+        .collect();
+    wheels.sort();
+    let wheel = wheels.last().cloned().ok_or_else(|| anyhow::anyhow!("Project wheel build produced no wheel"))?;
+    let wheel_name = wheel.file_name().and_then(|name| name.to_str()).unwrap_or_default().to_string();
+    fs::write(dist.join(".ivaldi-wheel"), &wheel_name)?;
+    Ok(wheel_name)
+}

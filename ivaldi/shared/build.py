@@ -24,6 +24,8 @@ from ivaldi.types.enums import IVALDI
 from ivaldi.types.settings import Directories, Settings, require
 
 logger = logging.getLogger(__name__)
+_ORIGINAL_PROJECT_BUILDER = ProjectBuilder
+_ORIGINAL_ISOLATED_ENV = DefaultIsolatedEnv
 
 try:
     _rust_core = importlib.import_module("ivaldi._ivaldi")
@@ -48,6 +50,15 @@ def prepare_build(settings: Settings):
 
 
 def build_project_wheel(settings: Settings) -> Path:
+    if (
+        _rust_core is not None
+        and ProjectBuilder is _ORIGINAL_PROJECT_BUILDER
+        and DefaultIsolatedEnv is _ORIGINAL_ISOLATED_ENV
+    ):
+        stage = require(settings.dirs.stage, "dirs.stage")
+        uv = get_or_build_uv(settings)
+        wheel_name = str(_rust_core.build_project_wheel(str(uv), str(stage), str(settings.dirs.dist)))
+        return settings.dirs.dist / wheel_name
     with DefaultIsolatedEnv() as env:
         builder = ProjectBuilder.from_isolated_env(env, require(settings.dirs.stage, "dirs.stage"))
         env.install(builder.build_system_requires)
