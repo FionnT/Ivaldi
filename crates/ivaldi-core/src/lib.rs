@@ -1,4 +1,5 @@
 pub mod assemble;
+pub mod build;
 pub mod collect;
 pub mod config;
 pub mod install;

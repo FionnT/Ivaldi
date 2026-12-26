@@ -1,13 +1,24 @@
+import importlib
 import subprocess
 from email.parser import BytesParser
 from pathlib import Path
 from zipfile import ZipFile
 
 from ivaldi.types.enums import IVALDI
+
+try:
+    _rust_core = importlib.import_module("ivaldi._ivaldi")
+except ImportError:
+    _rust_core = None
 from ivaldi.types.settings import Settings
 
 
 def get_wheel_requirement(wheel: Path, all_extras: bool) -> str:
+    if _rust_core is not None:
+        try:
+            return _rust_core.wheel_requirement(str(wheel), all_extras)
+        except ValueError as error:
+            raise RuntimeError(str(error)) from error
     requirement = str(wheel.resolve())
     if not all_extras:
         return requirement

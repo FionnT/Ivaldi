@@ -5,6 +5,10 @@ use pyo3::types::{PyDict, PyList};
 use std::path::Path;
 
 use ivaldi_core::assemble::assemble_launcher as core_assemble_launcher;
+use ivaldi_core::build::{
+    dependency_wheel_command as core_dependency_wheel_command, get_configured_extras as core_get_configured_extras,
+    get_executable_name as core_get_executable_name, prepare_build as core_prepare_build, wheel_requirement as core_wheel_requirement,
+};
 use ivaldi_core::collect::collect_relative_paths;
 use ivaldi_core::config::{load_config, validate_location as core_validate_location, AdminMode};
 use ivaldi_core::install::{install_all as core_install_all, is_installed as core_is_installed, uninstall as core_uninstall};
@@ -106,6 +110,37 @@ fn project_version(project: &str, dist: &str, fallback: &str) -> PyResult<(Strin
 #[pyfunction]
 fn collect_files(project: &str, include: Vec<String>, exclude: Vec<String>) -> PyResult<Vec<String>> {
     collect_relative_paths(Path::new(project), &include, &exclude).map_err(to_py_error)
+}
+
+#[pyfunction]
+fn prepare_build(project: &str, stage: &str, dist: &str) -> PyResult<()> {
+    core_prepare_build(Path::new(project), Path::new(stage), Path::new(dist)).map_err(to_py_error)
+}
+
+#[pyfunction]
+fn configured_extras(stage: &str, all_extras: bool) -> PyResult<Vec<String>> {
+    core_get_configured_extras(Path::new(stage), all_extras).map_err(to_py_error)
+}
+
+#[pyfunction]
+fn executable_name(alias: Option<&str>, name: Option<&str>, project_name: &str, is_windows: bool) -> String {
+    core_get_executable_name(alias, name, project_name, is_windows)
+}
+
+#[pyfunction]
+fn dependency_wheel_command(
+    uv: &str,
+    uv_build_args: Vec<String>,
+    uvx_build_args: Vec<String>,
+    requirement: &str,
+    dist: &str,
+) -> Vec<String> {
+    core_dependency_wheel_command(uv, &uv_build_args, &uvx_build_args, requirement, dist)
+}
+
+#[pyfunction]
+fn wheel_requirement(wheel: &str, all_extras: bool) -> PyResult<String> {
+    core_wheel_requirement(Path::new(wheel), all_extras).map_err(to_py_error)
 }
 
 #[pyfunction]
@@ -266,6 +301,11 @@ fn _ivaldi(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(uninstall, m)?)?;
     m.add_function(wrap_pyfunction!(project_version, m)?)?;
     m.add_function(wrap_pyfunction!(collect_files, m)?)?;
+    m.add_function(wrap_pyfunction!(prepare_build, m)?)?;
+    m.add_function(wrap_pyfunction!(configured_extras, m)?)?;
+    m.add_function(wrap_pyfunction!(executable_name, m)?)?;
+    m.add_function(wrap_pyfunction!(dependency_wheel_command, m)?)?;
+    m.add_function(wrap_pyfunction!(wheel_requirement, m)?)?;
     m.add_function(wrap_pyfunction!(version, m)?)?;
     m.add_function(wrap_pyfunction!(main, m)?)?;
     m.add_function(wrap_pyfunction!(build, m)?)?;

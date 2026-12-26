@@ -34,6 +34,9 @@ except ImportError:
 def prepare_build(settings: Settings):
     """Create clean source and payload directories for a reproducible build."""
     stage = require(settings.dirs.stage, "dirs.stage")
+    if _rust_core is not None:
+        _rust_core.prepare_build(str(settings.dirs.project), str(stage), str(settings.dirs.dist))
+        return
     for directory in (stage, settings.dirs.dist):
         if directory.exists():
             shutil.rmtree(directory)
@@ -59,7 +62,10 @@ def build_project_wheel(settings: Settings) -> Path:
 def get_configured_extras(settings: Settings) -> list[str]:
     if not settings.app.build.all_extras:
         return []
-    with open(require(settings.dirs.stage, "dirs.stage") / "pyproject.toml", "rb") as file:
+    stage = require(settings.dirs.stage, "dirs.stage")
+    if _rust_core is not None:
+        return list(_rust_core.configured_extras(str(stage), True))
+    with open(stage / "pyproject.toml", "rb") as file:
         project = tomllib.load(file).get("project", {})
     return sorted(project.get("optional-dependencies", {}))
 
@@ -97,24 +103,35 @@ def build_all_wheels(settings: Settings, wheel_location: Path | None = None):
     if extras:
         requirement += f"[{','.join(extras)}]"
 
-    command = [
-        str(uv.resolve()),
-        *(settings.uv.build_args or []),
-        "tool",
-        "run",
-        *(settings.uvx.build_args or []),
-        "--from",
-        "pip",
-        "pip",
-        "wheel",
-        requirement,
-        "--wheel-dir",
-        str(settings.dirs.dist.resolve()),
-    ]
+    if _rust_core is not None:
+        command = _rust_core.dependency_wheel_command(
+            str(uv.resolve()),
+            list(settings.uv.build_args or []),
+            list(settings.uvx.build_args or []),
+            requirement,
+            str(settings.dirs.dist.resolve()),
+        )
+    else:
+        command = [
+            str(uv.resolve()),
+            *(settings.uv.build_args or []),
+            "tool",
+            "run",
+            *(settings.uvx.build_args or []),
+            "--from",
+            "pip",
+            "pip",
+            "wheel",
+            requirement,
+            "--wheel-dir",
+            str(settings.dirs.dist.resolve()),
+        ]
     subprocess.run(command, shell=False, check=True, cwd=settings.dirs.project)
 
 
 def get_executable_name(settings: Settings) -> str:
+    if _rust_core is not None:
+        return _rust_core.executable_name(settings.platform.alias, settings.platform.name, settings.dirs.project.name, platform.system() == "Windows")
     name = settings.platform.alias or settings.platform.name or settings.dirs.project.name
     if platform.system() == "Windows" and not name.lower().endswith(".exe"):
         name += ".exe"
