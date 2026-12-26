@@ -1,14 +1,9 @@
-mod config;
-mod install;
-mod paths;
-mod payload;
-mod run;
-
 use anyhow::{Context, Result};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use paths::Settings;
+use ivaldi_core::{config, install, paths, payload, run};
+use ivaldi_core::paths::Settings;
 
 fn is_admin() -> bool {
     #[cfg(unix)]

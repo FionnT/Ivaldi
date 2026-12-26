@@ -28,6 +28,12 @@ build-backend = "poetry.core.masonry.api"
 packages = [{ include = "ivaldi", from = "." }]
 include = []
 
+[tool.maturin]
+manifest-path = "crates/ivaldi-python/Cargo.toml"
+python-source = "."
+module-name = "ivaldi._ivaldi"
+features = ["pyo3/extension-module"]
+
 [tool.coverage.run]
 relative_files = true
 

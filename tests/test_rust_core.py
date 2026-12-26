@@ -1,0 +1,70 @@
+import gzip
+import hashlib
+import io
+import platform
+import struct
+import tarfile
+
+import pytest
+
+from ivaldi.shared.build import PAYLOAD_MAGIC
+
+_ivaldi = pytest.importorskip("ivaldi._ivaldi")
+
+
+def write_config(path, mode="executor"):
+    system = platform.system().lower()
+    path.write_text(
+        f'mode = "{mode}"\n'
+        "[app]\nentrypoint = 'pkg:main'\n"
+        "[python]\nversion = '3.14.5'\n"
+        "[uv]\nversion = '0.12.3'\n"
+        f"[{system}]\nlocation = 'com.example.rust-core'\nalias = 'rust-core'\n",
+        encoding="utf-8",
+    )
+
+
+def test_pyo3_load_config_and_platform_paths(temp_path):
+    config = temp_path / "ivaldi.toml"
+    write_config(config)
+
+    loaded = _ivaldi.load_config_dict(str(config))
+    assert loaded["mode"] == "executor"
+    assert loaded["entrypoint"] == "pkg:main"
+    assert loaded["python_version"] == "3.14.5"
+    assert loaded["uv_version"] == "0.12.3"
+    assert loaded["platform_location"] == "com.example.rust-core"
+
+    paths = _ivaldi.platform_paths(str(config))
+    assert paths["app"].endswith("com.example.rust-core")
+    assert paths["bin"].endswith("bin")
+    assert paths["venv"].endswith("venv")
+
+
+def test_pyo3_validates_location():
+    assert _ivaldi.validate_location("com.example.app") is None
+    with pytest.raises(ValueError, match="relative application subdirectory"):
+        _ivaldi.validate_location("../escape")
+
+
+def test_pyo3_assemble_launcher_writes_payload(temp_path):
+    host = temp_path / "host"
+    host.write_bytes(b"HOST")
+    dist = temp_path / "dist"
+    dist.mkdir()
+    (dist / "ivaldi.toml").write_text("[app]\nentrypoint='pkg:main'\n", encoding="utf-8")
+    output = temp_path / "output" / "launcher"
+
+    _ivaldi.assemble_launcher(str(host), str(dist), str(output), '{"product_name": "Demo"}')
+
+    raw = output.read_bytes()
+    assert raw.startswith(b"HOST")
+    payload_len = struct.unpack("<Q", raw[-56:-48])[0]
+    digest = raw[-48:-16]
+    assert raw[-16:] == PAYLOAD_MAGIC
+    payload = raw[4 : 4 + payload_len]
+    assert hashlib.sha256(payload).digest() == digest
+    with tarfile.open(fileobj=io.BytesIO(gzip.decompress(payload)), mode="r:") as archive:
+        names = archive.getnames()
+        assert "dist/ivaldi.toml" in names
+        assert "dist/.ivaldi-metadata.json" in names

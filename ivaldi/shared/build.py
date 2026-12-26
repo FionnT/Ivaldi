@@ -1,5 +1,7 @@
 import gzip
 import hashlib
+import importlib
+import json
 import logging
 import os
 import platform
@@ -22,6 +24,11 @@ from ivaldi.types.enums import IVALDI
 from ivaldi.types.settings import Directories, Settings, require
 
 logger = logging.getLogger(__name__)
+
+try:
+    _rust_core = importlib.import_module("ivaldi._ivaldi")
+except ImportError:
+    _rust_core = None
 
 
 def prepare_build(settings: Settings):
@@ -294,11 +301,17 @@ def build_executable(location: Path, settings: Settings) -> Path:
     validate_nuitka_settings(settings)
 
     host = find_launcher_host()
-    payload = create_payload_archive(settings.dirs.dist, collect_native_metadata(settings))
+    output = output_dir / output_name
+    metadata = collect_native_metadata(settings)
+    if _rust_core is not None:
+        _rust_core.assemble_launcher(str(host), str(settings.dirs.dist), str(output), json.dumps(metadata, sort_keys=True))
+        logger.info("Assembled native Ivaldi launcher with Rust core: %s", output)
+        return output
+
+    payload = create_payload_archive(settings.dirs.dist, metadata)
     digest = hashlib.sha256(payload).digest()
     footer = struct.pack("<Q", len(payload)) + digest + PAYLOAD_MAGIC
 
-    output = output_dir / output_name
     temporary = output.with_name(f".{output.name}.tmp")
     with open(host, "rb") as source, open(temporary, "wb") as target:
         shutil.copyfileobj(source, target)
