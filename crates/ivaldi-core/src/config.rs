@@ -316,7 +316,12 @@ mod tests {
 
     #[test]
     fn rejects_unsafe_locations() -> Result<(), Box<dyn std::error::Error>> {
-        for location in [".", "../shared", "/shared"] {
+        let absolute = if cfg!(target_os = "windows") {
+            "C:\\shared"
+        } else {
+            "/shared"
+        };
+        for location in [".", "../shared", absolute] {
             assert!(validate_location(location).is_err());
         }
         assert!(validate_location("com.example.app").is_ok());

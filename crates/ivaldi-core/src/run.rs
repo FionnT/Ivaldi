@@ -424,7 +424,7 @@ mod tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod executor_tests {
     use super::*;
     use crate::config::parse_config;

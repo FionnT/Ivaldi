@@ -36,7 +36,7 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             target
-          key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}
+          key: ${{ runner.os }}-cargo-${{ hashFiles('rust-toolchain.toml', '**/Cargo.lock') }}
           restore-keys: ${{ runner.os }}-cargo-
       - uses: actions/cache@v4
         with:
@@ -44,7 +44,7 @@ jobs:
             ~/.cache/uv
             ~/Library/Caches/uv
             ~/AppData/Local/uv/cache
-          key: ${{ runner.os }}-uv-${{ hashFiles('**/Cargo.lock', 'pyproject.toml', 'poetry.lock') }}
+          key: ${{ runner.os }}-uv-${{ hashFiles('pyproject.toml', 'poetry.lock') }}
           restore-keys: ${{ runner.os }}-uv-
       - run: poetry install --only main,dev
       - name: Check Rust formatting
@@ -58,7 +58,7 @@ jobs:
       - name: Smoke-test installed wheel
         run: |
           python -c "import glob, subprocess, sys; subprocess.run([sys.executable, '-m', 'pip', 'install', '--force-reinstall', *glob.glob('dist/*.whl')], check=True)"
-          poetry run python -c "import ivaldi; assert ivaldi.version()"
+          python -c "import ivaldi; assert ivaldi.version()"
       - name: Clean-install build/run smoke test
         run: poetry run python -c "import glob, subprocess, sys; subprocess.run([sys.executable, 'scripts/check_clean_install.py', glob.glob('dist/*.whl')[0]], check=True)"
       - name: macOS process identity and Security.framework smoke test

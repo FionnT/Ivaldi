@@ -201,17 +201,17 @@ mod tests {
         assert_eq_suffix(&darwin.app, "Library/Application Support/example.app");
         assert_eq!(darwin.python, darwin.venv.join("bin/python"));
         let windows = set_platform_home_for(config()?, "Windows", home, &env)?;
-        assert_eq!(windows.app, PathBuf::from("/local/Programs/example.app"));
+        assert_path_eq(&windows.app, "/local/Programs/example.app");
         assert_eq!(windows.python, windows.venv_scripts());
         let linux = set_platform_home_for(config()?, "Linux", home, &env)?;
-        assert_eq!(linux.app, PathBuf::from("/data/example.app"));
+        assert_path_eq(&linux.app, "/data/example.app");
         let no_env = |_: &str| None;
         let linux_default = set_platform_home_for(config()?, "Linux", home, &no_env)?;
         assert_eq_suffix(&linux_default.app, ".local/share/example.app");
         let windows_default = set_platform_home_for(config()?, "Windows", home, &no_env)?;
-        assert_eq!(
-            windows_default.app,
-            PathBuf::from("/home/user/AppData/Local/Programs/example.app")
+        assert_path_eq(
+            &windows_default.app,
+            "/home/user/AppData/Local/Programs/example.app",
         );
         assert!(set_platform_home_for(config()?, "Plan9", home, &no_env).is_err());
         Ok(())
@@ -227,11 +227,16 @@ mod tests {
     }
 
     fn assert_eq_suffix(path: &Path, suffix: &str) {
+        let normalized = path.to_string_lossy().replace('\\', "/");
         assert!(
-            path.to_string_lossy().ends_with(suffix),
+            normalized.ends_with(suffix),
             "{} did not end with {suffix}",
             path.display()
         );
+    }
+
+    fn assert_path_eq(path: &Path, expected: &str) {
+        assert_eq!(path.to_string_lossy().replace('\\', "/"), expected);
     }
 
     #[test]
@@ -297,13 +302,19 @@ mod tests {
         Ok(())
     }
 
+    #[cfg(unix)]
     #[test]
-    fn covers_sudo_home_and_directory_replacement() -> Result<(), Box<dyn std::error::Error>> {
+    fn covers_sudo_home_lookup() -> Result<(), Box<dyn std::error::Error>> {
         let uid = unsafe { libc::getuid() };
         std::env::set_var("SUDO_UID", uid.to_string());
         let _ = home_dir();
         std::env::remove_var("SUDO_UID");
         assert!(user_home_from_passwd(999_999).is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn covers_directory_replacement() -> Result<(), Box<dyn std::error::Error>> {
         let root =
             std::env::temp_dir().join(format!("ivaldi-install-replace-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);

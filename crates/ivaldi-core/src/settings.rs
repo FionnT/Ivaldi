@@ -136,6 +136,10 @@ mod tests {
         Ok(())
     }
 
+    fn ends_with_normalized(value: &str, suffix: &str) -> bool {
+        value.replace('\\', "/").ends_with(suffix)
+    }
+
     #[test]
     fn builds_platform_directories() -> Result<(), Box<dyn std::error::Error>> {
         let home = Path::new("/home/user");
@@ -143,19 +147,22 @@ mod tests {
         let darwin = platform_directories("Darwin", home, "example.app", &env)?;
         assert!(darwin["app"]
             .as_str()
-            .is_some_and(|value| value.ends_with("Library/Application Support/example.app")));
+            .is_some_and(|value| ends_with_normalized(
+                value,
+                "Library/Application Support/example.app"
+            )));
         assert!(darwin["python"]
             .as_str()
-            .is_some_and(|value| value.ends_with("venv/bin/python")));
+            .is_some_and(|value| ends_with_normalized(value, "venv/bin/python")));
         let mut windows_env = std::collections::HashMap::new();
         windows_env.insert("LOCALAPPDATA".to_string(), "/local".to_string());
         let windows = platform_directories("Windows", home, "example", &windows_env)?;
         assert!(windows["app"]
             .as_str()
-            .is_some_and(|value| value.ends_with("Programs/example")));
+            .is_some_and(|value| ends_with_normalized(value, "Programs/example")));
         assert!(windows["python"]
             .as_str()
-            .is_some_and(|value| value.ends_with("Scripts/python.exe")));
+            .is_some_and(|value| ends_with_normalized(value, "Scripts/python.exe")));
         assert!(platform_directories("Plan9", home, "example", &env).is_err());
         Ok(())
     }
@@ -163,7 +170,12 @@ mod tests {
     #[test]
     fn validates_locations_and_install_markers() -> Result<(), Box<dyn std::error::Error>> {
         assert!(check_application_location("com.example.app").is_ok());
-        for location in [".", "../shared", "/shared"] {
+        let absolute = if cfg!(target_os = "windows") {
+            "C:\\shared"
+        } else {
+            "/shared"
+        };
+        for location in [".", "../shared", absolute] {
             assert!(check_application_location(location).is_err());
         }
         let root =
@@ -776,13 +788,13 @@ mod final_coverage_tests {
         let env = std::collections::HashMap::new();
         let windows =
             platform_directories("Windows", std::path::Path::new("/home/u"), "app", &env)?;
-        assert!(windows["app"]
-            .as_str()
-            .is_some_and(|value| value.ends_with("AppData/Local/Programs/app")));
+        assert!(windows["app"].as_str().is_some_and(|value| value
+            .replace('\\', "/")
+            .ends_with("AppData/Local/Programs/app")));
         let linux = platform_directories("Linux", std::path::Path::new("/home/u"), "app", &env)?;
         assert!(linux["app"]
             .as_str()
-            .is_some_and(|value| value.ends_with(".local/share/app")));
+            .is_some_and(|value| value.replace('\\', "/").ends_with(".local/share/app")));
         let dir =
             std::env::temp_dir().join(format!("ivaldi-settings-final-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
