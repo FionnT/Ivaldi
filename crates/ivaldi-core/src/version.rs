@@ -3,12 +3,20 @@ use std::fs::File;
 use std::io::Read;
 use std::path::Path;
 
-pub fn resolve_project_version(project: &Path, dist: &Path, fallback: &str) -> Result<(String, bool)> {
+pub fn resolve_project_version(
+    project: &Path,
+    dist: &Path,
+    fallback: &str,
+) -> Result<(String, bool)> {
     let pyproject = project.join("pyproject.toml");
     if pyproject.is_file() {
         let content = std::fs::read_to_string(&pyproject)?;
         let parsed: toml::Value = toml::from_str(&content)?;
-        if let Some(version) = parsed.get("project").and_then(|value| value.get("version")).and_then(|value| value.as_str()) {
+        if let Some(version) = parsed
+            .get("project")
+            .and_then(|value| value.get("version"))
+            .and_then(|value| value.as_str())
+        {
             return Ok((version.to_string(), false));
         }
         if let Some(version) = parsed
@@ -36,7 +44,8 @@ pub fn resolve_project_version(project: &Path, dist: &Path, fallback: &str) -> R
 }
 
 fn read_wheel_version(wheel: &Path) -> Result<Option<String>> {
-    let file = File::open(wheel).with_context(|| format!("could not open wheel {}", wheel.display()))?;
+    let file =
+        File::open(wheel).with_context(|| format!("could not open wheel {}", wheel.display()))?;
     let mut archive = zip::ZipArchive::new(file)?;
     for index in 0..archive.len() {
         let mut entry = archive.by_index(index)?;
@@ -65,20 +74,36 @@ mod tests {
     use zip::write::SimpleFileOptions;
 
     #[test]
-    fn prefers_pyproject_then_poetry_then_wheel_then_fallback() -> Result<(), Box<dyn std::error::Error>> {
+    fn prefers_pyproject_then_poetry_then_wheel_then_fallback(
+    ) -> Result<(), Box<dyn std::error::Error>> {
         let root = std::env::temp_dir().join(format!("ivaldi-version-test-{}", std::process::id()));
         let project = root.join("project");
         let dist = root.join("dist");
         std::fs::create_dir_all(&project)?;
         std::fs::create_dir_all(&dist)?;
 
-        assert_eq!(resolve_project_version(&project, &dist, "9.9.9")?, ("9.9.9".to_string(), true));
+        assert_eq!(
+            resolve_project_version(&project, &dist, "9.9.9")?,
+            ("9.9.9".to_string(), true)
+        );
 
-        std::fs::write(project.join("pyproject.toml"), "[tool.poetry]\nversion = \"2.0.0\"\n")?;
-        assert_eq!(resolve_project_version(&project, &dist, "9.9.9")?, ("2.0.0".to_string(), false));
+        std::fs::write(
+            project.join("pyproject.toml"),
+            "[tool.poetry]\nversion = \"2.0.0\"\n",
+        )?;
+        assert_eq!(
+            resolve_project_version(&project, &dist, "9.9.9")?,
+            ("2.0.0".to_string(), false)
+        );
 
-        std::fs::write(project.join("pyproject.toml"), "[project]\nversion = \"1.2.3\"\n")?;
-        assert_eq!(resolve_project_version(&project, &dist, "9.9.9")?, ("1.2.3".to_string(), false));
+        std::fs::write(
+            project.join("pyproject.toml"),
+            "[project]\nversion = \"1.2.3\"\n",
+        )?;
+        assert_eq!(
+            resolve_project_version(&project, &dist, "9.9.9")?,
+            ("1.2.3".to_string(), false)
+        );
 
         std::fs::remove_file(project.join("pyproject.toml"))?;
         let wheel = dist.join("demo.whl");
@@ -89,17 +114,26 @@ mod tests {
         archive.write_all(b"Metadata-Version: 2.5\nVersion: 3.4.5\n")?;
         archive.finish()?;
         std::fs::write(dist.join(".ivaldi-wheel"), "demo.whl")?;
-        assert_eq!(resolve_project_version(&project, &dist, "9.9.9")?, ("3.4.5".to_string(), false));
+        assert_eq!(
+            resolve_project_version(&project, &dist, "9.9.9")?,
+            ("3.4.5".to_string(), false)
+        );
 
         std::fs::write(dist.join(".ivaldi-wheel"), "missing.whl")?;
-        assert_eq!(resolve_project_version(&project, &dist, "9.9.9")?, ("9.9.9".to_string(), true));
+        assert_eq!(
+            resolve_project_version(&project, &dist, "9.9.9")?,
+            ("9.9.9".to_string(), true)
+        );
         let empty_wheel = dist.join("empty.whl");
         let mut archive = zip::ZipWriter::new(std::fs::File::create(&empty_wheel)?);
         archive.start_file("demo.dist-info/METADATA", SimpleFileOptions::default())?;
         archive.write_all(b"Metadata-Version: 2.5\nVersion:   \n")?;
         archive.finish()?;
         std::fs::write(dist.join(".ivaldi-wheel"), "empty.whl")?;
-        assert_eq!(resolve_project_version(&project, &dist, "9.9.9")?, ("9.9.9".to_string(), true));
+        assert_eq!(
+            resolve_project_version(&project, &dist, "9.9.9")?,
+            ("9.9.9".to_string(), true)
+        );
         std::fs::remove_dir_all(root).ok();
         Ok(())
     }

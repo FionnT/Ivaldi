@@ -11,7 +11,8 @@ pub fn prepare_build(project: &Path, stage: &Path, dist: &Path) -> Result<()> {
     }
     fs::write(stage.join(".gitkeep"), b"")?;
     let config = project.join("ivaldi.toml");
-    fs::copy(&config, dist.join("ivaldi.toml")).with_context(|| format!("could not copy {}", config.display()))?;
+    fs::copy(&config, dist.join("ivaldi.toml"))
+        .with_context(|| format!("could not copy {}", config.display()))?;
     Ok(())
 }
 
@@ -32,7 +33,12 @@ pub fn get_configured_extras(stage: &Path, all_extras: bool) -> Result<Vec<Strin
     Ok(extras)
 }
 
-pub fn get_executable_name(alias: Option<&str>, name: Option<&str>, project_name: &str, is_windows: bool) -> String {
+pub fn get_executable_name(
+    alias: Option<&str>,
+    name: Option<&str>,
+    project_name: &str,
+    is_windows: bool,
+) -> String {
     let mut result = alias
         .filter(|value| !value.is_empty())
         .or_else(|| name.filter(|value| !value.is_empty()))
@@ -83,11 +89,19 @@ pub fn wheel_requirement(wheel: &Path, all_extras: bool) -> Result<String> {
         }
     }
     if metadata_files.len() != 1 {
-        anyhow::bail!("Could not identify metadata in the bundled wheel: {}", wheel.file_name().and_then(|name| name.to_str()).unwrap_or("wheel"));
+        anyhow::bail!(
+            "Could not identify metadata in the bundled wheel: {}",
+            wheel
+                .file_name()
+                .and_then(|name| name.to_str())
+                .unwrap_or("wheel")
+        );
     }
     use std::io::Read;
     let mut metadata = String::new();
-    archive.by_index(metadata_files[0])?.read_to_string(&mut metadata)?;
+    archive
+        .by_index(metadata_files[0])?
+        .read_to_string(&mut metadata)?;
     let mut extras: Vec<String> = metadata
         .lines()
         .filter_map(|line| line.strip_prefix("Provides-Extra:"))
@@ -101,7 +115,6 @@ pub fn wheel_requirement(wheel: &Path, all_extras: bool) -> Result<String> {
     }
     Ok(requirement)
 }
-
 
 pub fn build_project_wheel(uv: &Path, stage: &Path, dist: &Path) -> Result<String> {
     fs::create_dir_all(dist)?;
@@ -125,8 +138,15 @@ pub fn build_project_wheel(uv: &Path, stage: &Path, dist: &Path) -> Result<Strin
         .filter(|path| path.extension().and_then(|value| value.to_str()) == Some("whl"))
         .collect();
     wheels.sort();
-    let wheel = wheels.last().cloned().ok_or_else(|| anyhow::anyhow!("Project wheel build produced no wheel"))?;
-    let wheel_name = wheel.file_name().and_then(|name| name.to_str()).unwrap_or_default().to_string();
+    let wheel = wheels
+        .last()
+        .cloned()
+        .ok_or_else(|| anyhow::anyhow!("Project wheel build produced no wheel"))?;
+    let wheel_name = wheel
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or_default()
+        .to_string();
     fs::write(dist.join(".ivaldi-wheel"), &wheel_name)?;
     Ok(wheel_name)
 }
@@ -162,20 +182,44 @@ mod tests {
         assert!(!stage.join("stale").exists());
 
         let pyproject = stage.join("pyproject.toml");
-        fs::write(&pyproject, "[project.optional-dependencies]\nserver=[]\nreports=[]\n")?;
+        fs::write(
+            &pyproject,
+            "[project.optional-dependencies]\nserver=[]\nreports=[]\n",
+        )?;
         assert_eq!(get_configured_extras(&stage, false)?, Vec::<String>::new());
-        assert_eq!(get_configured_extras(&stage, true)?, vec!["reports".to_string(), "server".to_string()]);
+        assert_eq!(
+            get_configured_extras(&stage, true)?,
+            vec!["reports".to_string(), "server".to_string()]
+        );
         fs::remove_dir_all(root).ok();
         Ok(())
     }
 
     #[test]
     fn computes_executable_names_and_commands() -> Result<(), Box<dyn std::error::Error>> {
-        assert_eq!(get_executable_name(Some("app"), Some("App"), "project", false), "app");
-        assert_eq!(get_executable_name(None, Some("App"), "project", false), "App");
-        assert_eq!(get_executable_name(None, None, "project", true), "project.exe");
-        assert_eq!(get_executable_name(Some("app.exe"), None, "project", true), "app.exe");
-        let command = dependency_wheel_command("uv", &["--native-tls".into()], &["--isolated".into()], "req", "dist");
+        assert_eq!(
+            get_executable_name(Some("app"), Some("App"), "project", false),
+            "app"
+        );
+        assert_eq!(
+            get_executable_name(None, Some("App"), "project", false),
+            "App"
+        );
+        assert_eq!(
+            get_executable_name(None, None, "project", true),
+            "project.exe"
+        );
+        assert_eq!(
+            get_executable_name(Some("app.exe"), None, "project", true),
+            "app.exe"
+        );
+        let command = dependency_wheel_command(
+            "uv",
+            &["--native-tls".into()],
+            &["--isolated".into()],
+            "req",
+            "dist",
+        );
         assert_eq!(command[0], "uv");
         assert_eq!(command[1], "--native-tls");
         assert!(command.contains(&"--isolated".to_string()));
@@ -190,7 +234,9 @@ mod tests {
         let wheel = root.join("demo-1.0-py3-none-any.whl");
         let mut archive = zip::ZipWriter::new(fs::File::create(&wheel)?);
         archive.start_file("demo-1.0.dist-info/METADATA", SimpleFileOptions::default())?;
-        archive.write_all(b"Metadata-Version: 2.5\nProvides-Extra: reports\nProvides-Extra: server\n")?;
+        archive.write_all(
+            b"Metadata-Version: 2.5\nProvides-Extra: reports\nProvides-Extra: server\n",
+        )?;
         archive.finish()?;
         let plain = wheel_requirement(&wheel, false)?;
         assert_eq!(plain, wheel.canonicalize()?.to_string_lossy());
@@ -221,9 +267,11 @@ mod tests {
         let script = root.join("uv");
         fs::write(
             &script,
-            format!("#!/bin/sh\ntouch '{}'\n", dist.join("demo-1.0-py3-none-any.whl").display()),
-        )
-        ?;
+            format!(
+                "#!/bin/sh\ntouch '{}'\n",
+                dist.join("demo-1.0-py3-none-any.whl").display()
+            ),
+        )?;
         fs::set_permissions(&script, fs::Permissions::from_mode(0o755))?;
         let wheel = build_project_wheel(&script, &stage, &dist)?;
         assert_eq!(wheel, "demo-1.0-py3-none-any.whl");

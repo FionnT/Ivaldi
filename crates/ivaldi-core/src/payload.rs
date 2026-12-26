@@ -15,7 +15,8 @@ pub struct PayloadInfo {
 }
 
 pub fn read_payload_info(exe: &Path) -> Result<PayloadInfo> {
-    let mut file = File::open(exe).with_context(|| format!("could not open launcher {}", exe.display()))?;
+    let mut file =
+        File::open(exe).with_context(|| format!("could not open launcher {}", exe.display()))?;
     let size = file.seek(SeekFrom::End(0))?;
     if size < FOOTER_LEN {
         bail!("launcher does not contain an Ivaldi payload");
@@ -98,11 +99,24 @@ fn extract_payload_with_cache(exe: &Path, cache_root: &Path) -> Result<PathBuf> 
 fn extract_tar_gz(bytes: &[u8], destination: &Path) -> Result<()> {
     let decoder = GzDecoder::new(bytes);
     let mut archive = tar::Archive::new(decoder);
-    for entry in archive.entries().context("could not read payload archive")? {
+    for entry in archive
+        .entries()
+        .context("could not read payload archive")?
+    {
         let mut entry = entry?;
         let relative = entry.path()?.into_owned();
-        if relative.is_absolute() || relative.components().any(|component| matches!(component, Component::ParentDir | Component::RootDir | Component::Prefix(_))) {
-            bail!("payload archive contains an unsafe path: {}", relative.display());
+        if relative.is_absolute()
+            || relative.components().any(|component| {
+                matches!(
+                    component,
+                    Component::ParentDir | Component::RootDir | Component::Prefix(_)
+                )
+            })
+        {
+            bail!(
+                "payload archive contains an unsafe path: {}",
+                relative.display()
+            );
         }
         let target = destination.join(&relative);
         if let Some(parent) = target.parent() {
@@ -159,7 +173,8 @@ mod tests {
 
     #[test]
     fn extracts_payload_and_checks_checksum() -> Result<(), Box<dyn std::error::Error>> {
-        let dir = std::env::temp_dir().join(format!("ivaldi-payload-extract-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("ivaldi-payload-extract-{}", std::process::id()));
         fs::create_dir_all(&dir)?;
         let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
         {
@@ -207,7 +222,8 @@ mod error_tests {
     use std::io::Write;
 
     fn temp(name: &str) -> Result<PathBuf, Box<dyn std::error::Error>> {
-        let dir = std::env::temp_dir().join(format!("ivaldi-payload-{name}-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("ivaldi-payload-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir)?;
         Ok(dir)
@@ -262,7 +278,6 @@ mod error_tests {
     }
 }
 
-
 #[cfg(test)]
 mod success_tests {
     use super::*;
@@ -271,7 +286,8 @@ mod success_tests {
 
     #[test]
     fn extracts_valid_payload_and_reuses_cache() -> Result<(), Box<dyn std::error::Error>> {
-        let root = std::env::temp_dir().join(format!("ivaldi-payload-success-{}", std::process::id()));
+        let root =
+            std::env::temp_dir().join(format!("ivaldi-payload-success-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
         fs::create_dir_all(&root)?;
         let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
@@ -307,7 +323,11 @@ mod success_tests {
         bytes.extend_from_slice(PAYLOAD_MAGIC);
         fs::write(&exe, bytes)?;
         let cache = root.join("cache");
-        let hash: String = digest.iter().take(8).map(|byte| format!("{byte:02x}")).collect();
+        let hash: String = digest
+            .iter()
+            .take(8)
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
         let stale = cache.join("ivaldi/payloads").join(&hash);
         fs::create_dir_all(&stale)?;
         fs::write(stale.join("stale"), "x")?;
@@ -343,7 +363,10 @@ mod extraction_error_tests {
         Ok(encoder.finish()?)
     }
 
-    fn launcher_with_payload(root: &Path, payload: &[u8]) -> Result<PathBuf, Box<dyn std::error::Error>> {
+    fn launcher_with_payload(
+        root: &Path,
+        payload: &[u8],
+    ) -> Result<PathBuf, Box<dyn std::error::Error>> {
         let digest = Sha256::digest(payload);
         let exe = root.join("launcher");
         let mut bytes = b"host".to_vec();
@@ -356,11 +379,14 @@ mod extraction_error_tests {
     }
 
     #[test]
-    fn rejects_payload_without_config_or_with_unsafe_path() -> Result<(), Box<dyn std::error::Error>> {
-        let root = std::env::temp_dir().join(format!("ivaldi-payload-errors-{}", std::process::id()));
+    fn rejects_payload_without_config_or_with_unsafe_path() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let root =
+            std::env::temp_dir().join(format!("ivaldi-payload-errors-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
         fs::create_dir_all(&root)?;
-        let missing_config = launcher_with_payload(&root, &make_payload(&[("dist/other.txt", b"x")])?)?;
+        let missing_config =
+            launcher_with_payload(&root, &make_payload(&[("dist/other.txt", b"x")])?)?;
         assert!(extract_payload_with_cache(&missing_config, &root.join("cache")).is_err());
 
         let mut encoder = GzEncoder::new(Vec::new(), Compression::default());

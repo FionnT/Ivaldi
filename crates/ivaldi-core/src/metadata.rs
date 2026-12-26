@@ -46,7 +46,8 @@ pub fn apply_native_metadata(path: &Path, metadata: &LauncherMetadata) -> Result
     if metadata.is_empty() {
         return Ok(());
     }
-    let bytes = std::fs::read(path).with_context(|| format!("could not read launcher {}", path.display()))?;
+    let bytes = std::fs::read(path)
+        .with_context(|| format!("could not read launcher {}", path.display()))?;
     if bytes.starts_with(b"MZ") {
         return apply_pe_metadata(path, metadata);
     }
@@ -79,11 +80,20 @@ pub fn apply_native_metadata(path: &Path, metadata: &LauncherMetadata) -> Result
 }
 
 fn apply_pe_metadata(path: &Path, metadata: &LauncherMetadata) -> Result<()> {
-    let mut image = editpe::Image::parse_file(path).with_context(|| format!("could not parse PE image {}", path.display()))?;
+    let mut image = editpe::Image::parse_file(path)
+        .with_context(|| format!("could not parse PE image {}", path.display()))?;
     let mut resources = image.resource_directory().cloned().unwrap_or_default();
 
-    if metadata.company_name.is_some() || metadata.product_name.is_some() || metadata.file_description.is_some() || metadata.version.is_some() {
-        let mut info = resources.get_version_info().ok().flatten().unwrap_or_default();
+    if metadata.company_name.is_some()
+        || metadata.product_name.is_some()
+        || metadata.file_description.is_some()
+        || metadata.version.is_some()
+    {
+        let mut info = resources
+            .get_version_info()
+            .ok()
+            .flatten()
+            .unwrap_or_default();
         if let Some(version) = metadata.version.as_deref() {
             let parts = parse_windows_version(version)?;
             info.info.file_version = editpe::types::VersionU32 {
@@ -100,22 +110,37 @@ fn apply_pe_metadata(path: &Path, metadata: &LauncherMetadata) -> Result<()> {
         }
         let table = &mut info.strings[0];
         if let Some(value) = &metadata.company_name {
-            table.strings.insert("CompanyName".to_string(), value.clone());
+            table
+                .strings
+                .insert("CompanyName".to_string(), value.clone());
         }
         if let Some(value) = &metadata.product_name {
-            table.strings.insert("ProductName".to_string(), value.clone());
+            table
+                .strings
+                .insert("ProductName".to_string(), value.clone());
         }
         if let Some(value) = &metadata.file_description {
-            table.strings.insert("FileDescription".to_string(), value.clone());
+            table
+                .strings
+                .insert("FileDescription".to_string(), value.clone());
         }
         if let Some(version) = &metadata.version {
-            table.strings.insert("FileVersion".to_string(), version.clone());
-            table.strings.insert("ProductVersion".to_string(), version.clone());
+            table
+                .strings
+                .insert("FileVersion".to_string(), version.clone());
+            table
+                .strings
+                .insert("ProductVersion".to_string(), version.clone());
         }
         if info.vars.is_empty() {
-            info.vars.push(editpe::types::VersionU16 { major: 0x0409, minor: 0x04b0 });
+            info.vars.push(editpe::types::VersionU16 {
+                major: 0x0409,
+                minor: 0x04b0,
+            });
         }
-        resources.set_version_info(&info).context("could not write PE version info")?;
+        resources
+            .set_version_info(&info)
+            .context("could not write PE version info")?;
     }
 
     if let Some(icon) = &metadata.icon {
@@ -128,8 +153,12 @@ fn apply_pe_metadata(path: &Path, metadata: &LauncherMetadata) -> Result<()> {
             .with_context(|| format!("could not apply icon {}", icon_path.display()))?;
     }
 
-    image.set_resource_directory(resources).context("could not update PE resources")?;
-    image.write_file(path).with_context(|| format!("could not write PE image {}", path.display()))?;
+    image
+        .set_resource_directory(resources)
+        .context("could not update PE resources")?;
+    image
+        .write_file(path)
+        .with_context(|| format!("could not write PE image {}", path.display()))?;
     Ok(())
 }
 
@@ -168,7 +197,8 @@ mod tests {
 
     #[test]
     fn encodes_native_resource_with_metadata_and_icon() -> Result<(), Box<dyn std::error::Error>> {
-        let root = std::env::temp_dir().join(format!("ivaldi-resource-test-{}", std::process::id()));
+        let root =
+            std::env::temp_dir().join(format!("ivaldi-resource-test-{}", std::process::id()));
         std::fs::create_dir_all(&root)?;
         let icon = root.join("icon.ico");
         std::fs::write(&icon, b"ICON")?;
@@ -182,7 +212,10 @@ mod tests {
         let json: LauncherMetadata = serde_json::from_slice(&resource[4..4 + length])?;
         assert_eq!(json.product_name.as_deref(), Some("Demo"));
         assert_eq!(&resource[4 + length..], b"ICON");
-        let missing = LauncherMetadata { icon: Some(root.join("missing.ico").to_string_lossy().into_owned()), ..Default::default() };
+        let missing = LauncherMetadata {
+            icon: Some(root.join("missing.ico").to_string_lossy().into_owned()),
+            ..Default::default()
+        };
         assert!(encode_native_resource(&missing).is_err());
         std::fs::remove_dir_all(root).ok();
         Ok(())
@@ -190,9 +223,16 @@ mod tests {
 
     #[test]
     fn ignores_non_pe_files() -> Result<(), Box<dyn std::error::Error>> {
-        let path = std::env::temp_dir().join(format!("ivaldi-metadata-test-{}", std::process::id()));
+        let path =
+            std::env::temp_dir().join(format!("ivaldi-metadata-test-{}", std::process::id()));
         std::fs::write(&path, b"not a pe")?;
-        apply_native_metadata(&path, &LauncherMetadata { product_name: Some("Demo".to_string()), ..Default::default() })?;
+        apply_native_metadata(
+            &path,
+            &LauncherMetadata {
+                product_name: Some("Demo".to_string()),
+                ..Default::default()
+            },
+        )?;
         assert_eq!(std::fs::read(&path)?, b"not a pe");
         std::fs::remove_file(path).ok();
         Ok(())
@@ -204,7 +244,9 @@ mod patch_tests {
     use super::*;
 
     fn fixture(name: &str) -> std::path::PathBuf {
-        std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures").join(name)
+        std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures")
+            .join(name)
     }
 
     #[test]
@@ -224,11 +266,32 @@ mod patch_tests {
         apply_native_metadata(&target, &metadata)?;
         let image = editpe::Image::parse_file(&target)?;
         let resources = image.resource_directory().ok_or("missing resources")?;
-        let info = resources.get_version_info()?.ok_or("missing version info")?;
-        assert_eq!(info.strings[0].strings.get("CompanyName").map(String::as_str), Some("Example"));
-        assert_eq!(info.strings[0].strings.get("ProductName").map(String::as_str), Some("Demo"));
+        let info = resources
+            .get_version_info()?
+            .ok_or("missing version info")?;
+        assert_eq!(
+            info.strings[0]
+                .strings
+                .get("CompanyName")
+                .map(String::as_str),
+            Some("Example")
+        );
+        assert_eq!(
+            info.strings[0]
+                .strings
+                .get("ProductName")
+                .map(String::as_str),
+            Some("Demo")
+        );
         assert!(resources.get_main_icon()?.is_some());
-        assert!(apply_native_metadata(&target, &LauncherMetadata { icon: Some(root.join("missing.ico").to_string_lossy().into_owned()), ..Default::default() }).is_err());
+        assert!(apply_native_metadata(
+            &target,
+            &LauncherMetadata {
+                icon: Some(root.join("missing.ico").to_string_lossy().into_owned()),
+                ..Default::default()
+            }
+        )
+        .is_err());
         std::fs::remove_dir_all(root).ok();
         Ok(())
     }
@@ -241,7 +304,10 @@ mod patch_tests {
         let macho = root.join("macho");
         let current = std::env::current_exe()?;
         std::fs::copy(&current, &macho)?;
-        let metadata = LauncherMetadata { product_name: Some("Demo".to_string()), ..Default::default() };
+        let metadata = LauncherMetadata {
+            product_name: Some("Demo".to_string()),
+            ..Default::default()
+        };
         if libsui::utils::is_macho(&std::fs::read(&macho)?) {
             apply_native_metadata(&macho, &metadata)?;
             assert_ne!(std::fs::read(&macho)?, std::fs::read(&current)?);

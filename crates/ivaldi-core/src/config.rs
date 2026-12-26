@@ -86,7 +86,9 @@ pub enum AdminMode {
 
 impl AdminMode {
     pub fn needs(self, phase: &str) -> bool {
-        matches!(self, Self::True) || (matches!(self, Self::Install) && phase == "install") || (matches!(self, Self::Run) && phase == "run")
+        matches!(self, Self::True)
+            || (matches!(self, Self::Install) && phase == "install")
+            || (matches!(self, Self::Run) && phase == "run")
     }
 
     pub fn is_install_only(self) -> bool {
@@ -149,7 +151,8 @@ const DEFAULT_UV_INSTALL_ARGS: &[&str] = &[
 const DEFAULT_PYTHON_INSTALL_ARGS: &[&str] = &["--no-registry", "-q", "--no-config", "--no-bin"];
 
 pub fn load_config(config_file: &Path) -> Result<Config> {
-    let content = std::fs::read_to_string(config_file).with_context(|| format!("could not read {}", config_file.display()))?;
+    let content = std::fs::read_to_string(config_file)
+        .with_context(|| format!("could not read {}", config_file.display()))?;
     parse_config(&content)
 }
 
@@ -168,10 +171,12 @@ pub fn parse_config(content: &str) -> Result<Config> {
         .version
         .filter(|value| !value.is_empty())
         .ok_or_else(|| anyhow!("Missing required Ivaldi setting: python.version"))?;
-    let python_install_args = raw
-        .python
-        .install_args
-        .unwrap_or_else(|| DEFAULT_PYTHON_INSTALL_ARGS.iter().map(|value| (*value).to_string()).collect());
+    let python_install_args = raw.python.install_args.unwrap_or_else(|| {
+        DEFAULT_PYTHON_INSTALL_ARGS
+            .iter()
+            .map(|value| (*value).to_string())
+            .collect()
+    });
 
     let uv = raw.uv;
     let uv_version = uv.version.unwrap_or_else(|| "latest".to_string());
@@ -180,9 +185,12 @@ pub fn parse_config(content: &str) -> Result<Config> {
         .unwrap_or_else(|| "https://releases.astral.sh/github/uv/releases/download".to_string())
         .trim_end_matches('/')
         .to_string();
-    let uv_install_args = uv
-        .install_args
-        .unwrap_or_else(|| DEFAULT_UV_INSTALL_ARGS.iter().map(|value| (*value).to_string()).collect());
+    let uv_install_args = uv.install_args.unwrap_or_else(|| {
+        DEFAULT_UV_INSTALL_ARGS
+            .iter()
+            .map(|value| (*value).to_string())
+            .collect()
+    });
 
     let raw_platform = match current_platform_name() {
         "Darwin" => raw.darwin,
@@ -190,7 +198,12 @@ pub fn parse_config(content: &str) -> Result<Config> {
         "Linux" => raw.linux,
         other => bail!("Unsupported platform: {other}"),
     }
-    .ok_or_else(|| anyhow!("Missing required Ivaldi platform section for {}", current_platform_name()))?;
+    .ok_or_else(|| {
+        anyhow!(
+            "Missing required Ivaldi platform section for {}",
+            current_platform_name()
+        )
+    })?;
 
     let location = raw_platform
         .location
@@ -253,7 +266,12 @@ pub fn current_platform_name() -> &'static str {
 
 pub fn validate_location(location: &str) -> Result<()> {
     let path = Path::new(location);
-    if path.is_absolute() || location == "." || path.components().any(|component| component == std::path::Component::ParentDir) {
+    if path.is_absolute()
+        || location == "."
+        || path
+            .components()
+            .any(|component| component == std::path::Component::ParentDir)
+    {
         bail!("platform.location must be a relative application subdirectory");
     }
     Ok(())
@@ -264,7 +282,9 @@ mod tests {
     use super::*;
 
     fn config(mode: Option<&str>, entrypoint: &str) -> String {
-        let mode_line = mode.map(|value| format!("mode = {value:?}\n")).unwrap_or_default();
+        let mode_line = mode
+            .map(|value| format!("mode = {value:?}\n"))
+            .unwrap_or_default();
         let platform = current_platform_name().to_ascii_lowercase();
         format!(
             "{mode_line}[app]\nentrypoint = {entrypoint:?}\n[python]\nversion = \"3.14.5\"\n[{platform}]\nlocation = \"example.app\"\nalias = \"example\"\n"
@@ -287,7 +307,8 @@ mod tests {
     }
 
     #[test]
-    fn rejects_invalid_mode_and_missing_required_settings() -> Result<(), Box<dyn std::error::Error>> {
+    fn rejects_invalid_mode_and_missing_required_settings() -> Result<(), Box<dyn std::error::Error>>
+    {
         assert!(parse_config(&config(Some("other"), "pkg:main")).is_err());
         assert!(parse_config(&config(None, "")).is_err());
         Ok(())
@@ -320,22 +341,44 @@ mod more_tests {
             ("install", AdminMode::Install),
             ("run", AdminMode::Run),
         ] {
-            let content = base().replace("alias = \"app\"", &format!("alias = \"app\"\nadmin = \"{value}\""));
+            let content = base().replace(
+                "alias = \"app\"",
+                &format!("alias = \"app\"\nadmin = \"{value}\""),
+            );
             assert_eq!(parse_config(&content)?.platform.admin, expected);
         }
-        assert_eq_admin(parse_config(&base().replace("alias = \"app\"", "alias = \"app\"\nadmin = true"))?.platform.admin, AdminMode::True);
-        assert_eq_admin(parse_config(&base().replace("alias = \"app\"", "alias = \"app\"\nadmin = false"))?.platform.admin, AdminMode::False);
+        assert_eq_admin(
+            parse_config(&base().replace("alias = \"app\"", "alias = \"app\"\nadmin = true"))?
+                .platform
+                .admin,
+            AdminMode::True,
+        );
+        assert_eq_admin(
+            parse_config(&base().replace("alias = \"app\"", "alias = \"app\"\nadmin = false"))?
+                .platform
+                .admin,
+            AdminMode::False,
+        );
         assert!(parse_config(&base()).is_ok());
         assert!(parse_config("mode = \"bad\"\n").is_err());
-        assert!(parse_config(&base().replace("entrypoint = \"pkg:main\"", "entrypoint = \"\"")).is_err());
+        assert!(
+            parse_config(&base().replace("entrypoint = \"pkg:main\"", "entrypoint = \"\""))
+                .is_err()
+        );
         assert!(parse_config(&base().replace("version = \"3.14.5\"", "version = \"\"")).is_err());
-        assert!(parse_config(&base().replace("location = \"app\"", "location = \"../bad\"")).is_err());
+        assert!(
+            parse_config(&base().replace("location = \"app\"", "location = \"../bad\"")).is_err()
+        );
         assert!(parse_config(&base().replace("location = \"app\"", "location = \"\"")).is_err());
         assert!(parse_config(&base().replace("alias = \"app\"", "")).is_err());
-        assert!(parse_config(&base().replace("alias = \"app\"", "alias = \"app\"\nadmin = \"sometimes\"")).is_err());
+        assert!(parse_config(
+            &base().replace("alias = \"app\"", "alias = \"app\"\nadmin = \"sometimes\"")
+        )
+        .is_err());
         assert!(parse_config("[app]\nentrypoint = \"pkg:main\"\n").is_err());
         assert!(parse_config("not = [toml").is_err());
-        let path = std::env::temp_dir().join(format!("ivaldi-config-test-{}.toml", std::process::id()));
+        let path =
+            std::env::temp_dir().join(format!("ivaldi-config-test-{}.toml", std::process::id()));
         std::fs::write(&path, base())?;
         assert!(load_config(&path).is_ok());
         std::fs::remove_file(path).ok();
@@ -357,7 +400,16 @@ mod more_tests {
         assert!(!AdminMode::False.needs("install"));
         assert!(AdminMode::Install.is_install_only());
         assert!(!AdminMode::False.is_install_only());
-        assert_eq!(current_platform_name(), if cfg!(target_os = "macos") { "Darwin" } else if cfg!(target_os = "windows") { "Windows" } else { "Linux" });
+        assert_eq!(
+            current_platform_name(),
+            if cfg!(target_os = "macos") {
+                "Darwin"
+            } else if cfg!(target_os = "windows") {
+                "Windows"
+            } else {
+                "Linux"
+            }
+        );
         Ok(())
     }
 }

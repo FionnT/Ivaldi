@@ -23,22 +23,39 @@ pub fn format_toml_value(value: &serde_json::Value) -> Result<String> {
 }
 
 pub fn format_toml_key(key: &str) -> String {
-    if !key.is_empty() && key.chars().all(|character| character.is_ascii_alphanumeric() || character == '_' || character == '-') {
+    if !key.is_empty()
+        && key.chars().all(|character| {
+            character.is_ascii_alphanumeric() || character == '_' || character == '-'
+        })
+    {
         key.to_string()
     } else {
         serde_json::to_string(key).unwrap_or_else(|_| "\"\"".to_string())
     }
 }
 
-pub fn platform_directories(system: &str, home: &Path, location: &str, env: &std::collections::HashMap<String, String>) -> Result<serde_json::Value> {
+pub fn platform_directories(
+    system: &str,
+    home: &Path,
+    location: &str,
+    env: &std::collections::HashMap<String, String>,
+) -> Result<serde_json::Value> {
     let (app, exec) = if system == "Darwin" {
-        (home.join("Library").join("Application Support").join(location), home.join(".local").join("bin"))
+        (
+            home.join("Library")
+                .join("Application Support")
+                .join(location),
+            home.join(".local").join("bin"),
+        )
     } else if system == "Windows" {
         let local = env
             .get("LOCALAPPDATA")
             .map(std::path::PathBuf::from)
             .unwrap_or_else(|| home.join("AppData").join("Local"));
-        (local.join("Programs").join(location), local.join("Microsoft").join("WindowsApps"))
+        (
+            local.join("Programs").join(location),
+            local.join("Microsoft").join("WindowsApps"),
+        )
     } else if system == "Linux" {
         let data = env
             .get("XDG_DATA_HOME")
@@ -73,7 +90,12 @@ pub fn platform_directories(system: &str, home: &Path, location: &str, env: &std
 
 pub fn check_application_location(location: &str) -> Result<()> {
     let path = Path::new(location);
-    if path.is_absolute() || location == "." || path.components().any(|component| component == std::path::Component::ParentDir) {
+    if path.is_absolute()
+        || location == "."
+        || path
+            .components()
+            .any(|component| component == std::path::Component::ParentDir)
+    {
         bail!("platform.location must be a relative application subdirectory");
     }
     Ok(())
@@ -103,7 +125,10 @@ mod tests {
         assert_eq!(format_toml_value(&serde_json::json!(true))?, "true");
         assert_eq!(format_toml_value(&serde_json::json!(3))?, "3");
         assert_eq!(format_toml_value(&serde_json::json!(1.5))?, "1.5");
-        assert_eq!(format_toml_value(&serde_json::json!(["one", "two"]))?, "[\"one\", \"two\"]");
+        assert_eq!(
+            format_toml_value(&serde_json::json!(["one", "two"]))?,
+            "[\"one\", \"two\"]"
+        );
         assert!(format_toml_value(&serde_json::json!({"a": 1})).is_err());
         assert_eq!(format_toml_key("company-name"), "company-name");
         assert_eq!(format_toml_key("company name"), "\"company name\"");
@@ -116,13 +141,21 @@ mod tests {
         let home = Path::new("/home/user");
         let env = std::collections::HashMap::new();
         let darwin = platform_directories("Darwin", home, "example.app", &env)?;
-        assert!(darwin["app"].as_str().is_some_and(|value| value.ends_with("Library/Application Support/example.app")));
-        assert!(darwin["python"].as_str().is_some_and(|value| value.ends_with("venv/bin/python")));
+        assert!(darwin["app"]
+            .as_str()
+            .is_some_and(|value| value.ends_with("Library/Application Support/example.app")));
+        assert!(darwin["python"]
+            .as_str()
+            .is_some_and(|value| value.ends_with("venv/bin/python")));
         let mut windows_env = std::collections::HashMap::new();
         windows_env.insert("LOCALAPPDATA".to_string(), "/local".to_string());
         let windows = platform_directories("Windows", home, "example", &windows_env)?;
-        assert!(windows["app"].as_str().is_some_and(|value| value.ends_with("Programs/example")));
-        assert!(windows["python"].as_str().is_some_and(|value| value.ends_with("Scripts/python.exe")));
+        assert!(windows["app"]
+            .as_str()
+            .is_some_and(|value| value.ends_with("Programs/example")));
+        assert!(windows["python"]
+            .as_str()
+            .is_some_and(|value| value.ends_with("Scripts/python.exe")));
         assert!(platform_directories("Plan9", home, "example", &env).is_err());
         Ok(())
     }
@@ -133,7 +166,8 @@ mod tests {
         for location in [".", "../shared", "/shared"] {
             assert!(check_application_location(location).is_err());
         }
-        let root = std::env::temp_dir().join(format!("ivaldi-settings-test-{}", std::process::id()));
+        let root =
+            std::env::temp_dir().join(format!("ivaldi-settings-test-{}", std::process::id()));
         let app = root.join("app");
         let dist = root.join("dist");
         std::fs::create_dir_all(&app)?;
@@ -247,7 +281,12 @@ fn string_array(table: &toml::Value, key: &str, default: Vec<String>) -> Result<
         None => Ok(default),
         Some(toml::Value::Array(values)) => values
             .iter()
-            .map(|value| value.as_str().map(str::to_string).ok_or_else(|| anyhow::anyhow!("{key} must contain strings")))
+            .map(|value| {
+                value
+                    .as_str()
+                    .map(str::to_string)
+                    .ok_or_else(|| anyhow::anyhow!("{key} must contain strings"))
+            })
             .collect(),
         Some(_) => bail!("{key} must be an array of strings"),
     }
@@ -270,7 +309,9 @@ fn bool_value(table: &toml::Value, key: &str, default: bool) -> Result<bool> {
 }
 
 fn check_keys(table: &toml::Value, allowed: &[&str], prefix: &str) -> Result<()> {
-    let Some(table) = table.as_table() else { return Ok(()); };
+    let Some(table) = table.as_table() else {
+        return Ok(());
+    };
     for key in table.keys() {
         if !allowed.contains(&key.as_str()) {
             bail!("{prefix}.__init__() got an unexpected keyword argument '{key}'");
@@ -284,13 +325,39 @@ pub fn parse_settings_json(config_path: &Path, system: &str) -> Result<String> {
     let root: toml::Value = toml::from_str(&content)?;
     let empty = toml::Value::Table(toml::map::Map::new());
     let app = root.get("app").unwrap_or(&empty);
-    check_keys(app, &["version", "entrypoint", "include", "exclude", "build", "install"], "app")?;
+    check_keys(
+        app,
+        &[
+            "version",
+            "entrypoint",
+            "include",
+            "exclude",
+            "build",
+            "install",
+        ],
+        "app",
+    )?;
     let app_build = app.get("build").unwrap_or(&empty);
     check_keys(app_build, &["include_wheels", "all_extras"], "app.build")?;
     let app_install = app.get("install").unwrap_or(&empty);
-    check_keys(app_install, &["strict", "exact", "compile_bytecode"], "app.install")?;
+    check_keys(
+        app_install,
+        &["strict", "exact", "compile_bytecode"],
+        "app.install",
+    )?;
     let uv = root.get("uv").unwrap_or(&empty);
-    check_keys(uv, &["location", "entrypoint", "version", "repo", "install_args", "build_args"], "uv")?;
+    check_keys(
+        uv,
+        &[
+            "location",
+            "entrypoint",
+            "version",
+            "repo",
+            "install_args",
+            "build_args",
+        ],
+        "uv",
+    )?;
     let uvx = root.get("uvx").unwrap_or(&empty);
     check_keys(uvx, &["build_args"], "uvx")?;
     let python = root.get("python").unwrap_or(&empty);
@@ -298,9 +365,28 @@ pub fn parse_settings_json(config_path: &Path, system: &str) -> Result<String> {
     let poetry = root.get("poetry").unwrap_or(&empty);
     check_keys(poetry, &["version"], "poetry")?;
     let nuitka = root.get("nuitka").unwrap_or(&empty);
-    check_keys(nuitka, &["build_args", "company-name", "product-name", "file-description", "icon", "company_name", "product_name", "file_description"], "nuitka")?;
-    let platform = root.get(system.to_ascii_lowercase().as_str()).unwrap_or(&empty);
-    check_keys(platform, &["name", "location", "alias", "add_to_path", "admin"], "platform")?;
+    check_keys(
+        nuitka,
+        &[
+            "build_args",
+            "company-name",
+            "product-name",
+            "file-description",
+            "icon",
+            "company_name",
+            "product_name",
+            "file_description",
+        ],
+        "nuitka",
+    )?;
+    let platform = root
+        .get(system.to_ascii_lowercase().as_str())
+        .unwrap_or(&empty);
+    check_keys(
+        platform,
+        &["name", "location", "alias", "add_to_path", "admin"],
+        "platform",
+    )?;
 
     let mode = optional_string(&root, "mode")?.unwrap_or_else(|| "proxy".to_string());
     if mode != "proxy" && mode != "executor" {
@@ -340,10 +426,18 @@ pub fn parse_settings_json(config_path: &Path, system: &str) -> Result<String> {
         "--no-cache".to_string(),
         "--compile-bytecode".to_string(),
     ];
-    let uv_version = optional_string(uv, "version")?.unwrap_or_else(|| "latest".to_string()).replace('/', "");
-    let uv_repo = optional_string(uv, "repo")?.unwrap_or_else(|| "https://releases.astral.sh/github/uv/releases/download".to_string());
+    let uv_version = optional_string(uv, "version")?
+        .unwrap_or_else(|| "latest".to_string())
+        .replace('/', "");
+    let uv_repo = optional_string(uv, "repo")?
+        .unwrap_or_else(|| "https://releases.astral.sh/github/uv/releases/download".to_string());
     let uv_repo = uv_repo.trim_end_matches('/').to_string();
-    let python_install_default = vec!["--no-registry".to_string(), "-q".to_string(), "--no-config".to_string(), "--no-bin".to_string()];
+    let python_install_default = vec![
+        "--no-registry".to_string(),
+        "-q".to_string(),
+        "--no-config".to_string(),
+        "--no-bin".to_string(),
+    ];
     let python_settings = PythonSettings {
         version: optional_string(python, "version")?,
         install_args: string_array(python, "install_args", python_install_default)?,
@@ -391,9 +485,13 @@ pub fn parse_settings_json(config_path: &Path, system: &str) -> Result<String> {
             install_args: string_array(uv, "install_args", default_uv_install)?,
             build_args: string_array(uv, "build_args", Vec::new())?,
         },
-        uvx: UvxSettings { build_args: string_array(uvx, "build_args", Vec::new())? },
+        uvx: UvxSettings {
+            build_args: string_array(uvx, "build_args", Vec::new())?,
+        },
         python: python_settings,
-        poetry: PoetrySettings { version: optional_string(poetry, "version")? },
+        poetry: PoetrySettings {
+            version: optional_string(poetry, "version")?,
+        },
         nuitka: NuitkaSettings {
             build_args: string_array(nuitka, "build_args", nuitka_default_args)?,
             company_name: get_nuitka(&["company-name", "company_name"]),
@@ -427,7 +525,13 @@ pub fn parse_settings_json(config_path: &Path, system: &str) -> Result<String> {
         let system_label = system.to_ascii_lowercase();
         let message = missing
             .iter()
-            .map(|item| if item.starts_with("platform.") && item != &"platform.location" { format!("{system_label}.alias") } else { item.to_string() })
+            .map(|item| {
+                if item.starts_with("platform.") && item != &"platform.location" {
+                    format!("{system_label}.alias")
+                } else {
+                    item.to_string()
+                }
+            })
             .collect::<Vec<_>>()
             .join(", ");
         bail!("Missing required Ivaldi setting(s): {message}");
@@ -453,14 +557,34 @@ fn toml_to_json(value: &toml::Value) -> Value {
     }
 }
 
-fn append_toml_table(lines: &mut Vec<String>, path: &[String], values: &Map<String, Value>) -> Result<()> {
-    let scalars: Vec<(&String, &Value)> = values.iter().filter(|(_, value)| !value.is_object()).collect();
-    let nested: Vec<(&String, &Value)> = values.iter().filter(|(_, value)| value.is_object()).collect();
+fn append_toml_table(
+    lines: &mut Vec<String>,
+    path: &[String],
+    values: &Map<String, Value>,
+) -> Result<()> {
+    let scalars: Vec<(&String, &Value)> = values
+        .iter()
+        .filter(|(_, value)| !value.is_object())
+        .collect();
+    let nested: Vec<(&String, &Value)> = values
+        .iter()
+        .filter(|(_, value)| value.is_object())
+        .collect();
     if !path.is_empty() {
-        lines.push(format!("[{}]", path.iter().map(|part| format_toml_key(part)).collect::<Vec<_>>().join(".")));
+        lines.push(format!(
+            "[{}]",
+            path.iter()
+                .map(|part| format_toml_key(part))
+                .collect::<Vec<_>>()
+                .join(".")
+        ));
     }
     for (key, value) in scalars {
-        lines.push(format!("{} = {}", format_toml_key(key), format_toml_value(value)?));
+        lines.push(format!(
+            "{} = {}",
+            format_toml_key(key),
+            format_toml_value(value)?
+        ));
     }
     for (key, value) in nested {
         if lines.last().is_some_and(|line| !line.is_empty()) {
@@ -468,15 +592,23 @@ fn append_toml_table(lines: &mut Vec<String>, path: &[String], values: &Map<Stri
         }
         let mut next = path.to_vec();
         next.push(key.clone());
-        let Some(object) = value.as_object() else { continue; };
+        let Some(object) = value.as_object() else {
+            continue;
+        };
         append_toml_table(lines, &next, object)?;
     }
     Ok(())
 }
 
-pub fn write_ivaldi_config_json(json_config: &str, destination: &Path, schema_url: &str) -> Result<()> {
+pub fn write_ivaldi_config_json(
+    json_config: &str,
+    destination: &Path,
+    schema_url: &str,
+) -> Result<()> {
     let value: Value = serde_json::from_str(json_config)?;
-    let object = value.as_object().ok_or_else(|| anyhow::anyhow!("configuration must be an object"))?;
+    let object = value
+        .as_object()
+        .ok_or_else(|| anyhow::anyhow!("configuration must be an object"))?;
     let mut lines = vec![
         format!("#:schema {schema_url}"),
         "# Generated from [tool.ivaldi] in pyproject.toml".to_string(),
@@ -488,7 +620,11 @@ pub fn write_ivaldi_config_json(json_config: &str, destination: &Path, schema_ur
     Ok(())
 }
 
-pub fn extract_pyproject_config_json(pyproject: &Path, destination: &Path, schema_url: &str) -> Result<bool> {
+pub fn extract_pyproject_config_json(
+    pyproject: &Path,
+    destination: &Path,
+    schema_url: &str,
+) -> Result<bool> {
     if !pyproject.is_file() {
         return Ok(false);
     }
@@ -501,17 +637,21 @@ pub fn extract_pyproject_config_json(pyproject: &Path, destination: &Path, schem
         return Ok(false);
     }
     let json_value = toml_to_json(config);
-    write_ivaldi_config_json(&serde_json::to_string(&json_value)?, destination, schema_url)?;
+    write_ivaldi_config_json(
+        &serde_json::to_string(&json_value)?,
+        destination,
+        schema_url,
+    )?;
     Ok(true)
 }
-
 
 #[cfg(test)]
 mod parsing_tests {
     use super::*;
 
     fn root(name: &str) -> Result<std::path::PathBuf, Box<dyn std::error::Error>> {
-        let dir = std::env::temp_dir().join(format!("ivaldi-settings-{name}-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("ivaldi-settings-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir)?;
         Ok(dir)
@@ -538,15 +678,27 @@ mod parsing_tests {
         assert_eq!(value["python"]["version"], "3.14.5");
 
         let destination = dir.join("generated.toml");
-        write_ivaldi_config_json(&serde_json::to_string(&value)?, &destination, "https://example.test/schema.json")?;
+        write_ivaldi_config_json(
+            &serde_json::to_string(&value)?,
+            &destination,
+            "https://example.test/schema.json",
+        )?;
         let text = std::fs::read_to_string(&destination)?;
         assert!(text.starts_with("#:schema https://example.test/schema.json"));
         assert!(text.contains("entrypoint = \"pkg:main\""));
 
         let pyproject = dir.join("pyproject.toml");
         std::fs::write(&pyproject, "[tool.ivaldi.app]\nentrypoint = \"pkg:main\"\n[tool.ivaldi.python]\nversion = \"3.14.5\"\n[tool.ivaldi.darwin]\n")?;
-        assert!(extract_pyproject_config_json(&pyproject, &dir.join("extracted.toml"), "https://example.test/schema.json")?);
-        assert!(!extract_pyproject_config_json(&dir.join("missing.toml"), &destination, "x")?);
+        assert!(extract_pyproject_config_json(
+            &pyproject,
+            &dir.join("extracted.toml"),
+            "https://example.test/schema.json"
+        )?);
+        assert!(!extract_pyproject_config_json(
+            &dir.join("missing.toml"),
+            &destination,
+            "x"
+        )?);
         let no_tool = dir.join("no-tool.toml");
         std::fs::write(&no_tool, "[project]\nname = \"x\"\n")?;
         assert!(!extract_pyproject_config_json(&no_tool, &destination, "x")?);
@@ -578,7 +730,10 @@ mod more_parsing_tests {
     use super::*;
 
     fn root(name: &str) -> Result<std::path::PathBuf, Box<dyn std::error::Error>> {
-        let dir = std::env::temp_dir().join(format!("ivaldi-settings-more-{name}-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!(
+            "ivaldi-settings-more-{name}-{}",
+            std::process::id()
+        ));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir)?;
         Ok(dir)
@@ -594,14 +749,26 @@ mod more_parsing_tests {
         assert_eq!(value["mode"], "proxy");
         assert_eq!(value["app"]["version"], "0.0.1");
         assert_eq!(value["uv"]["version"], "latest");
-        assert_eq!(value["uv"]["repo"], "https://releases.astral.sh/github/uv/releases/download");
+        assert_eq!(
+            value["uv"]["repo"],
+            "https://releases.astral.sh/github/uv/releases/download"
+        );
         assert_eq!(value["platform"]["admin"], false);
 
         for invalid in [
             minimal.replace("entrypoint=\"pkg:main\"", "entrypoint=1"),
-            minimal.replace("entrypoint=\"pkg:main\"", "entrypoint=\"pkg:main\"\ninclude=\"x\""),
-            minimal.replace("entrypoint=\"pkg:main\"", "entrypoint=\"pkg:main\"\ninclude=[1]"),
-            minimal.replace("entrypoint=\"pkg:main\"", "entrypoint=\"pkg:main\"\nbuild={include_wheels=\"x\"}"),
+            minimal.replace(
+                "entrypoint=\"pkg:main\"",
+                "entrypoint=\"pkg:main\"\ninclude=\"x\"",
+            ),
+            minimal.replace(
+                "entrypoint=\"pkg:main\"",
+                "entrypoint=\"pkg:main\"\ninclude=[1]",
+            ),
+            minimal.replace(
+                "entrypoint=\"pkg:main\"",
+                "entrypoint=\"pkg:main\"\nbuild={include_wheels=\"x\"}",
+            ),
             minimal.replace("version=\"3.14\"", "version=\"3.14\"\ninstall_args=1"),
             minimal.replace("location=\"app\"", "location=\"app\"\nadd_to_path=\"x\""),
             minimal.replace("location=\"app\"", "location=\"app\"\nadmin=1"),
@@ -612,8 +779,18 @@ mod more_parsing_tests {
         }
         assert!(format_toml_value(&serde_json::json!({"a":1})).is_err());
         assert!(format_toml_value(&serde_json::Value::Null).is_err());
-        assert!(platform_directories("Plan9", std::path::Path::new("/h"), "app", &std::collections::HashMap::new()).is_err());
-        assert!(!extract_pyproject_config_json(&dir.join("missing.toml"), &dir.join("out.toml"), "url")?);
+        assert!(platform_directories(
+            "Plan9",
+            std::path::Path::new("/h"),
+            "app",
+            &std::collections::HashMap::new()
+        )
+        .is_err());
+        assert!(!extract_pyproject_config_json(
+            &dir.join("missing.toml"),
+            &dir.join("out.toml"),
+            "url"
+        )?);
         std::fs::remove_dir_all(dir).ok();
         Ok(())
     }
@@ -624,13 +801,20 @@ mod final_coverage_tests {
     use super::*;
 
     #[test]
-    fn covers_platform_directory_defaults_and_toml_types() -> Result<(), Box<dyn std::error::Error>> {
+    fn covers_platform_directory_defaults_and_toml_types() -> Result<(), Box<dyn std::error::Error>>
+    {
         let env = std::collections::HashMap::new();
-        let windows = platform_directories("Windows", std::path::Path::new("/home/u"), "app", &env)?;
-        assert!(windows["app"].as_str().is_some_and(|value| value.ends_with("AppData/Local/Programs/app")));
+        let windows =
+            platform_directories("Windows", std::path::Path::new("/home/u"), "app", &env)?;
+        assert!(windows["app"]
+            .as_str()
+            .is_some_and(|value| value.ends_with("AppData/Local/Programs/app")));
         let linux = platform_directories("Linux", std::path::Path::new("/home/u"), "app", &env)?;
-        assert!(linux["app"].as_str().is_some_and(|value| value.ends_with(".local/share/app")));
-        let dir = std::env::temp_dir().join(format!("ivaldi-settings-final-{}", std::process::id()));
+        assert!(linux["app"]
+            .as_str()
+            .is_some_and(|value| value.ends_with(".local/share/app")));
+        let dir =
+            std::env::temp_dir().join(format!("ivaldi-settings-final-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir)?;
         let pyproject = dir.join("pyproject.toml");
@@ -639,10 +823,18 @@ mod final_coverage_tests {
             "[tool.ivaldi.app]\nentrypoint=\"pkg:main\"\ncount=2\nratio=1.5\nflag=true\nwhen=2024-01-01\nlist=[1,2]\n[tool.ivaldi.python]\nversion=\"3.14\"\n[tool.ivaldi.darwin]\nlocation=\"app\"\nadd_to_path=false\n[tool.ivaldi.linux]\nlocation=\"app\"\nadd_to_path=false\n[tool.ivaldi.windows]\nlocation=\"app\"\nadd_to_path=false\n",
         )
         ?;
-        assert!(extract_pyproject_config_json(&pyproject, &dir.join("ivaldi.toml"), "url")?);
+        assert!(extract_pyproject_config_json(
+            &pyproject,
+            &dir.join("ivaldi.toml"),
+            "url"
+        )?);
         let nontable = dir.join("nontable.toml");
         std::fs::write(&nontable, "[tool]\nivaldi = 1\n")?;
-        assert!(!extract_pyproject_config_json(&nontable, &dir.join("out.toml"), "url")?);
+        assert!(!extract_pyproject_config_json(
+            &nontable,
+            &dir.join("out.toml"),
+            "url"
+        )?);
 
         let config = dir.join("config.toml");
         let minimal = "[app]\nentrypoint=\"pkg:main\"\n[python]\nversion=\"3.14\"\n[darwin]\nlocation=\"app\"\nadd_to_path=false\nadmin=true\n[linux]\nlocation=\"app\"\nadd_to_path=false\nadmin=\"true\"\n[windows]\nlocation=\"app\"\nadd_to_path=false\nadmin=\"false\"\n";

@@ -5,7 +5,8 @@ use std::process::Command;
 
 use crate::assemble::assemble_launcher;
 use crate::build::{
-    build_project_wheel, dependency_wheel_command, get_executable_name, prepare_build, wheel_requirement,
+    build_project_wheel, dependency_wheel_command, get_executable_name, prepare_build,
+    wheel_requirement,
 };
 use crate::collect::collect_relative_paths;
 use crate::config::{current_platform_name, load_config, validate_location, AdminMode};
@@ -22,9 +23,18 @@ pub fn find_config_file(start: &Path) -> Result<PathBuf> {
     loop {
         let candidate = directory.join("ivaldi.toml");
         if candidate.is_file() {
-            let header = fs::read_to_string(&candidate).unwrap_or_default().lines().take(2).collect::<Vec<_>>().join("\n");
+            let header = fs::read_to_string(&candidate)
+                .unwrap_or_default()
+                .lines()
+                .take(2)
+                .collect::<Vec<_>>()
+                .join("\n");
             if header.contains("# Generated from [tool.ivaldi] in pyproject.toml") {
-                let generated = extract_pyproject_config_json(&directory.join("pyproject.toml"), &candidate, SCHEMA_URL)?;
+                let generated = extract_pyproject_config_json(
+                    &directory.join("pyproject.toml"),
+                    &candidate,
+                    SCHEMA_URL,
+                )?;
                 if generated {
                     return Ok(candidate);
                 }
@@ -32,7 +42,8 @@ pub fn find_config_file(start: &Path) -> Result<PathBuf> {
             return Ok(candidate);
         }
         let pyproject = directory.join("pyproject.toml");
-        if pyproject.is_file() && extract_pyproject_config_json(&pyproject, &candidate, SCHEMA_URL)? {
+        if pyproject.is_file() && extract_pyproject_config_json(&pyproject, &candidate, SCHEMA_URL)?
+        {
             return Ok(candidate);
         }
         if !directory.pop() {
@@ -42,8 +53,16 @@ pub fn find_config_file(start: &Path) -> Result<PathBuf> {
     bail!("Could not find ivaldi.toml or [tool.ivaldi] in pyproject.toml in {} or any parent directory", start.display())
 }
 
-fn collect_to_stage(project: &Path, stage: &Path, include: &[String], exclude: &[String]) -> Result<Vec<PathBuf>> {
-    let mut relatives: Vec<PathBuf> = collect_relative_paths(project, include, exclude)?.into_iter().map(PathBuf::from).collect();
+fn collect_to_stage(
+    project: &Path,
+    stage: &Path,
+    include: &[String],
+    exclude: &[String],
+) -> Result<Vec<PathBuf>> {
+    let mut relatives: Vec<PathBuf> = collect_relative_paths(project, include, exclude)?
+        .into_iter()
+        .map(PathBuf::from)
+        .collect();
 
     let pyproject = project.join("pyproject.toml");
     let requirements = project.join("requirements.txt");
@@ -53,7 +72,14 @@ fn collect_to_stage(project: &Path, stage: &Path, include: &[String], exclude: &
         .flatten()
         .flatten()
         .map(|entry| entry.path())
-        .find(|path| path.is_file() && path.file_name().and_then(|name| name.to_str()).map(|name| name.eq_ignore_ascii_case("readme.md")).unwrap_or(false))
+        .find(|path| {
+            path.is_file()
+                && path
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .map(|name| name.eq_ignore_ascii_case("readme.md"))
+                    .unwrap_or(false)
+        })
         .unwrap_or_else(|| project.join("readme.md"));
     let configuration = if pyproject.is_file() {
         Some(pyproject.clone())
@@ -68,11 +94,29 @@ fn collect_to_stage(project: &Path, stage: &Path, include: &[String], exclude: &
             .and_then(|name| name.to_str())
             .unwrap_or("ivaldi-project")
             .chars()
-            .map(|character| if character.is_ascii_alphanumeric() { character.to_ascii_lowercase() } else { '-' })
+            .map(|character| {
+                if character.is_ascii_alphanumeric() {
+                    character.to_ascii_lowercase()
+                } else {
+                    '-'
+                }
+            })
             .collect::<String>();
-        let project_name = project_name.split('-').filter(|part| !part.is_empty()).collect::<Vec<_>>().join("-");
-        let project_name = if project_name.is_empty() { "ivaldi-project".to_string() } else { project_name };
-        let readme_name = readme.file_name().and_then(|name| name.to_str()).unwrap_or("readme.md").to_string();
+        let project_name = project_name
+            .split('-')
+            .filter(|part| !part.is_empty())
+            .collect::<Vec<_>>()
+            .join("-");
+        let project_name = if project_name.is_empty() {
+            "ivaldi-project".to_string()
+        } else {
+            project_name
+        };
+        let readme_name = readme
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or("readme.md")
+            .to_string();
         fs::write(
             project.join("pyproject.toml"),
             format!(
@@ -80,10 +124,23 @@ fn collect_to_stage(project: &Path, stage: &Path, include: &[String], exclude: &
             ),
         )?;
         if !readme.is_file() {
-            fs::write(&readme, format!("# {}\n", project.file_name().and_then(|name| name.to_str()).unwrap_or("project")))?;
+            fs::write(
+                &readme,
+                format!(
+                    "# {}\n",
+                    project
+                        .file_name()
+                        .and_then(|name| name.to_str())
+                        .unwrap_or("project")
+                ),
+            )?;
         }
     }
-    let configuration = if pyproject.is_file() { pyproject } else { requirements };
+    let configuration = if pyproject.is_file() {
+        pyproject
+    } else {
+        requirements
+    };
     for required in [configuration, readme] {
         if required.is_file() {
             let relative = required.strip_prefix(project)?.to_path_buf();
@@ -106,17 +163,32 @@ fn collect_to_stage(project: &Path, stage: &Path, include: &[String], exclude: &
             fs::copy(&source, &target)?;
         }
     }
-    Ok(relatives.into_iter().map(|relative| project.join(relative)).collect())
+    Ok(relatives
+        .into_iter()
+        .map(|relative| project.join(relative))
+        .collect())
 }
 
 fn find_uv(settings_json: &serde_json::Value) -> Result<PathBuf> {
     let tools_root = std::env::current_dir().ok();
-    find_uv_in(settings_json, std::env::var_os("PATH").as_deref(), tools_root.as_deref())
+    find_uv_in(
+        settings_json,
+        std::env::var_os("PATH").as_deref(),
+        tools_root.as_deref(),
+    )
 }
 
-fn find_uv_in(settings_json: &serde_json::Value, path_env: Option<&std::ffi::OsStr>, tools_root: Option<&Path>) -> Result<PathBuf> {
+fn find_uv_in(
+    settings_json: &serde_json::Value,
+    path_env: Option<&std::ffi::OsStr>,
+    tools_root: Option<&Path>,
+) -> Result<PathBuf> {
     if let Some(path) = path_env {
-        let name = if cfg!(target_os = "windows") { "uv.exe" } else { "uv" };
+        let name = if cfg!(target_os = "windows") {
+            "uv.exe"
+        } else {
+            "uv"
+        };
         for directory in std::env::split_paths(&path) {
             let candidate = directory.join(name);
             if candidate.is_file() {
@@ -127,7 +199,11 @@ fn find_uv_in(settings_json: &serde_json::Value, path_env: Option<&std::ffi::OsS
     let version = settings_json["uv"]["version"].as_str().unwrap_or("latest");
     if let Some(root) = tools_root {
         let directory = root.join(".tools").join(version).join("bin");
-        let name = if cfg!(target_os = "windows") { "uv.exe" } else { "uv" };
+        let name = if cfg!(target_os = "windows") {
+            "uv.exe"
+        } else {
+            "uv"
+        };
         let candidate = directory.join(name);
         if candidate.is_file() {
             return Ok(candidate);
@@ -164,13 +240,23 @@ fn validate_nuitka(settings_json: &serde_json::Value, project: &Path) -> Result<
         }
     }
     if let Some(icon) = nuitka["icon"].as_str() {
-        let icon_path = if Path::new(icon).is_absolute() { PathBuf::from(icon) } else { project.join(icon) };
+        let icon_path = if Path::new(icon).is_absolute() {
+            PathBuf::from(icon)
+        } else {
+            project.join(icon)
+        };
         if !icon_path.is_file() {
-            bail!("Could not find the configured Nuitka icon: {}", icon_path.display());
+            bail!(
+                "Could not find the configured Nuitka icon: {}",
+                icon_path.display()
+            );
         }
     }
     if cfg!(target_os = "windows") && nuitka["company_name"].as_str().is_some() {
-        settings_json["app"]["version"].as_str().map(parse_windows_version).transpose()?;
+        settings_json["app"]["version"]
+            .as_str()
+            .map(parse_windows_version)
+            .transpose()?;
     }
     Ok(())
 }
@@ -181,13 +267,30 @@ fn find_launcher_host(location: &Path) -> Result<PathBuf> {
         if path.is_file() {
             return Ok(path);
         }
-        bail!("Configured launcher host does not exist: {}", path.display());
+        bail!(
+            "Configured launcher host does not exist: {}",
+            path.display()
+        );
     }
-    let name = if cfg!(target_os = "windows") { "ivaldi-launcher.exe" } else { "ivaldi-launcher" };
+    let name = if cfg!(target_os = "windows") {
+        "ivaldi-launcher.exe"
+    } else {
+        "ivaldi-launcher"
+    };
     let candidates = [
         location.join("_bin").join(name),
-        location.parent().unwrap_or(location).join("target").join("release").join(name),
-        location.parent().unwrap_or(location).join("target").join("debug").join(name),
+        location
+            .parent()
+            .unwrap_or(location)
+            .join("target")
+            .join("release")
+            .join(name),
+        location
+            .parent()
+            .unwrap_or(location)
+            .join("target")
+            .join("debug")
+            .join(name),
     ];
     for candidate in candidates {
         if candidate.is_file() {
@@ -204,8 +307,14 @@ pub fn build_command(location: &Path) -> Result<PathBuf> {
 
 fn build_command_with(location: &Path, cwd: &Path, uv_override: Option<&Path>) -> Result<PathBuf> {
     let config_file = find_config_file(cwd)?;
-    let project = config_file.parent().ok_or_else(|| anyhow!("invalid config path"))?.to_path_buf();
-    let settings_json: serde_json::Value = serde_json::from_str(&parse_settings_json(&config_file, &current_platform_name().to_ascii_lowercase())?)?;
+    let project = config_file
+        .parent()
+        .ok_or_else(|| anyhow!("invalid config path"))?
+        .to_path_buf();
+    let settings_json: serde_json::Value = serde_json::from_str(&parse_settings_json(
+        &config_file,
+        &current_platform_name().to_ascii_lowercase(),
+    )?)?;
     validate_nuitka(&settings_json, &project)?;
     let output_dir = project.join("dist");
     let dist = location.join("dist");
@@ -214,8 +323,18 @@ fn build_command_with(location: &Path, cwd: &Path, uv_override: Option<&Path>) -
     fs::create_dir_all(&stage)?;
     prepare_build(&project, &stage, &dist)?;
 
-    let include: Vec<String> = settings_json["app"]["include"].as_array().into_iter().flatten().filter_map(|value| value.as_str().map(str::to_string)).collect();
-    let exclude: Vec<String> = settings_json["app"]["exclude"].as_array().into_iter().flatten().filter_map(|value| value.as_str().map(str::to_string)).collect();
+    let include: Vec<String> = settings_json["app"]["include"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|value| value.as_str().map(str::to_string))
+        .collect();
+    let exclude: Vec<String> = settings_json["app"]["exclude"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|value| value.as_str().map(str::to_string))
+        .collect();
     collect_to_stage(&project, &stage, &include, &exclude)?;
 
     let uv = match uv_override {
@@ -224,16 +343,43 @@ fn build_command_with(location: &Path, cwd: &Path, uv_override: Option<&Path>) -
     };
     let wheel_name = build_project_wheel(&uv, &stage, &dist)?;
     let wheel = dist.join(&wheel_name);
-    let include_wheels = settings_json["app"]["build"]["include_wheels"].as_bool().unwrap_or(false);
-    let all_extras = settings_json["app"]["build"]["all_extras"].as_bool().unwrap_or(false);
+    let include_wheels = settings_json["app"]["build"]["include_wheels"]
+        .as_bool()
+        .unwrap_or(false);
+    let all_extras = settings_json["app"]["build"]["all_extras"]
+        .as_bool()
+        .unwrap_or(false);
     if include_wheels {
         let requirement = wheel_requirement(&wheel, all_extras)?;
-        let uv_build_args: Vec<String> = settings_json["uv"]["build_args"].as_array().into_iter().flatten().filter_map(|value| value.as_str().map(str::to_string)).collect();
-        let uvx_build_args: Vec<String> = settings_json["uvx"]["build_args"].as_array().into_iter().flatten().filter_map(|value| value.as_str().map(str::to_string)).collect();
-        let command = dependency_wheel_command(&uv.to_string_lossy(), &uv_build_args, &uvx_build_args, &requirement, &dist.to_string_lossy());
-        let status = Command::new(&command[0]).args(&command[1..]).current_dir(&project).status().context("could not collect dependency wheels")?;
+        let uv_build_args: Vec<String> = settings_json["uv"]["build_args"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|value| value.as_str().map(str::to_string))
+            .collect();
+        let uvx_build_args: Vec<String> = settings_json["uvx"]["build_args"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|value| value.as_str().map(str::to_string))
+            .collect();
+        let command = dependency_wheel_command(
+            &uv.to_string_lossy(),
+            &uv_build_args,
+            &uvx_build_args,
+            &requirement,
+            &dist.to_string_lossy(),
+        );
+        let status = Command::new(&command[0])
+            .args(&command[1..])
+            .current_dir(&project)
+            .status()
+            .context("could not collect dependency wheels")?;
         if !status.success() {
-            bail!("Dependency wheel collection failed - exited with code {:?}", status.code().unwrap_or(1));
+            bail!(
+                "Dependency wheel collection failed - exited with code {:?}",
+                status.code().unwrap_or(1)
+            );
         }
     }
 
@@ -241,15 +387,26 @@ fn build_command_with(location: &Path, cwd: &Path, uv_override: Option<&Path>) -
     let platform = &settings_json["platform"];
     let alias = platform["alias"].as_str();
     let name = platform["name"].as_str();
-    let project_name = project.file_name().and_then(|value| value.to_str()).unwrap_or("app");
-    let executable_name = get_executable_name(alias, name, project_name, cfg!(target_os = "windows"));
+    let project_name = project
+        .file_name()
+        .and_then(|value| value.to_str())
+        .unwrap_or("app");
+    let executable_name =
+        get_executable_name(alias, name, project_name, cfg!(target_os = "windows"));
     let app_version = settings_json["app"]["version"].as_str().unwrap_or("0.0.1");
     let version = resolve_project_version(&project, &dist, app_version)?.0;
     let nuitka = &settings_json["nuitka"];
-    let icon = nuitka["icon"].as_str().map(|value| {
-        let path = Path::new(value);
-        if path.is_absolute() { path.to_path_buf() } else { project.join(path) }
-    }).map(|path| path.to_string_lossy().into_owned());
+    let icon = nuitka["icon"]
+        .as_str()
+        .map(|value| {
+            let path = Path::new(value);
+            if path.is_absolute() {
+                path.to_path_buf()
+            } else {
+                project.join(path)
+            }
+        })
+        .map(|path| path.to_string_lossy().into_owned());
     let metadata = LauncherMetadata {
         company_name: nuitka["company_name"].as_str().map(str::to_string),
         product_name: nuitka["product_name"].as_str().map(str::to_string),
@@ -269,7 +426,11 @@ fn runtime_settings(location: &Path) -> Result<crate::paths::Settings> {
     runtime_settings_for(location, &home, system)
 }
 
-fn runtime_settings_for(location: &Path, home: &Path, system: &str) -> Result<crate::paths::Settings> {
+fn runtime_settings_for(
+    location: &Path,
+    home: &Path,
+    system: &str,
+) -> Result<crate::paths::Settings> {
     let config_file = location.join("dist").join("ivaldi.toml");
     let config = load_config(&config_file)?;
     validate_location(&config.platform.location)?;
@@ -345,13 +506,23 @@ fn run_elevated() -> i32 {
     1
 }
 
-pub fn application_command(location: &Path, args: &[String], executable: Option<&Path>) -> Result<i32> {
+pub fn application_command(
+    location: &Path,
+    args: &[String],
+    executable: Option<&Path>,
+) -> Result<i32> {
     let system = current_platform_name();
     let home = crate::paths::home_dir();
     application_command_for(location, args, executable, &home, system)
 }
 
-fn application_command_for(location: &Path, args: &[String], executable: Option<&Path>, home: &Path, system: &str) -> Result<i32> {
+fn application_command_for(
+    location: &Path,
+    args: &[String],
+    executable: Option<&Path>,
+    home: &Path,
+    system: &str,
+) -> Result<i32> {
     let mut settings = runtime_settings_for(location, home, system)?;
     let bundled = location.join("dist");
     let admin = settings.config.platform.admin;
@@ -398,7 +569,8 @@ mod tests {
     use super::*;
 
     fn temp_root(name: &str) -> Result<PathBuf, Box<dyn std::error::Error>> {
-        let dir = std::env::temp_dir().join(format!("ivaldi-commands-{name}-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("ivaldi-commands-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir)?;
         Ok(dir)
@@ -429,15 +601,23 @@ mod tests {
     }
 
     #[test]
-    fn collects_files_and_creates_required_project_files() -> Result<(), Box<dyn std::error::Error>> {
+    fn collects_files_and_creates_required_project_files() -> Result<(), Box<dyn std::error::Error>>
+    {
         let root = temp_root("collect")?;
         let project = root.join("My Example_App");
         let stage = root.join("stage");
         fs::create_dir_all(project.join("pkg"))?;
         fs::write(project.join("pkg/__init__.py"), "x")?;
         fs::write(project.join("pkg/cache.py"), "x")?;
-        let collected = collect_to_stage(&project, &stage, &["pkg/**/*".to_string()], &["pkg/cache.py".to_string()])?;
-        assert!(collected.iter().any(|path| path.ends_with("pkg/__init__.py")));
+        let collected = collect_to_stage(
+            &project,
+            &stage,
+            &["pkg/**/*".to_string()],
+            &["pkg/cache.py".to_string()],
+        )?;
+        assert!(collected
+            .iter()
+            .any(|path| path.ends_with("pkg/__init__.py")));
         assert!(!collected.iter().any(|path| path.ends_with("pkg/cache.py")));
         assert!(project.join("pyproject.toml").is_file());
         assert!(project.join("readme.md").is_file());
@@ -459,7 +639,8 @@ mod tests {
         assert!(validate_nuitka(&settings, &project).is_ok());
         let bad = serde_json::json!({"app": {}, "nuitka": {"build_args": ["--clang"]}});
         assert!(validate_nuitka(&bad, &project).is_err());
-        let missing_icon = serde_json::json!({"app": {}, "nuitka": {"build_args": [], "icon": "missing.png"}});
+        let missing_icon =
+            serde_json::json!({"app": {}, "nuitka": {"build_args": [], "icon": "missing.png"}});
         assert!(validate_nuitka(&missing_icon, &project).is_err());
 
         let location = root.join("location");
@@ -494,7 +675,10 @@ mod tests {
         }
         assert_eq!(admin_mode_name(crate::config::AdminMode::False), "false");
         assert_eq!(admin_mode_name(crate::config::AdminMode::True), "true");
-        assert_eq!(admin_mode_name(crate::config::AdminMode::Install), "install");
+        assert_eq!(
+            admin_mode_name(crate::config::AdminMode::Install),
+            "install"
+        );
         assert_eq!(admin_mode_name(crate::config::AdminMode::Run), "run");
         fs::remove_dir_all(root).ok();
         Ok(())
@@ -508,13 +692,17 @@ mod command_tests {
     use std::os::unix::fs::PermissionsExt;
 
     fn temp_root(name: &str) -> Result<PathBuf, Box<dyn std::error::Error>> {
-        let root = std::env::temp_dir().join(format!("ivaldi-command-{name}-{}", std::process::id()));
+        let root =
+            std::env::temp_dir().join(format!("ivaldi-command-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
         fs::create_dir_all(&root)?;
         Ok(root)
     }
 
-    fn write_runtime_config(location: &Path, admin: &str) -> Result<(), Box<dyn std::error::Error>> {
+    fn write_runtime_config(
+        location: &Path,
+        admin: &str,
+    ) -> Result<(), Box<dyn std::error::Error>> {
         fs::create_dir_all(location.join("dist"))?;
         fs::write(
             location.join("dist/ivaldi.toml"),
@@ -577,24 +765,48 @@ mod command_tests {
         fs::write(&uv, "#!/bin/sh\nexit 9\n")?;
         fs::set_permissions(&uv, fs::Permissions::from_mode(0o755))?;
         assert_eq!(run_command_for(&location, &home, "Darwin", &[])?, 9);
-        assert_eq!(application_command_for(&location, &[], None, &home, "Darwin")?, 9);
-        assert!(application_command_for(&location, &["--uninstall".to_string(), "x".to_string()], None, &home, "Darwin").is_err());
-        assert_eq!(application_command_for(&location, &["--uninstall".to_string()], None, &home, "Darwin")?, 0);
+        assert_eq!(
+            application_command_for(&location, &[], None, &home, "Darwin")?,
+            9
+        );
+        assert!(application_command_for(
+            &location,
+            &["--uninstall".to_string(), "x".to_string()],
+            None,
+            &home,
+            "Darwin"
+        )
+        .is_err());
+        assert_eq!(
+            application_command_for(
+                &location,
+                &["--uninstall".to_string()],
+                None,
+                &home,
+                "Darwin"
+            )?,
+            0
+        );
         assert!(!settings.app.exists());
         uninstall_command_for(&location, &home, "Darwin")?;
 
         write_runtime_config(&location, "\"install\"")?;
-        assert_eq!(application_command_for(&location, &[], None, &home, "Darwin")?, 1);
+        assert_eq!(
+            application_command_for(&location, &[], None, &home, "Darwin")?,
+            1
+        );
         write_runtime_config(&location, "\"run\"")?;
         let settings = runtime_settings_for(&location, &home, "Darwin")?;
         fs::create_dir_all(settings.app.join("dist"))?;
         fs::write(settings.app.join(".ivaldi-installed"), "app.whl")?;
-        assert_eq!(application_command_for(&location, &[], None, &home, "Darwin")?, 1);
+        assert_eq!(
+            application_command_for(&location, &[], None, &home, "Darwin")?,
+            1
+        );
         fs::remove_dir_all(root).ok();
         Ok(())
     }
 }
-
 
 #[cfg(test)]
 mod extra_command_tests {
@@ -612,15 +824,26 @@ mod extra_command_tests {
         let root = root("uv")?;
         let tools = root.join(".tools/1.0/bin");
         fs::create_dir_all(&tools)?;
-        let uv = tools.join(if cfg!(target_os = "windows") { "uv.exe" } else { "uv" });
+        let uv = tools.join(if cfg!(target_os = "windows") {
+            "uv.exe"
+        } else {
+            "uv"
+        });
         fs::write(&uv, "")?;
         let settings = serde_json::json!({"uv": {"version": "1.0"}});
         assert_eq!(find_uv_in(&settings, None, Some(&root))?, uv);
         let path = root.join("path");
         fs::create_dir_all(&path)?;
-        let path_uv = path.join(if cfg!(target_os = "windows") { "uv.exe" } else { "uv" });
+        let path_uv = path.join(if cfg!(target_os = "windows") {
+            "uv.exe"
+        } else {
+            "uv"
+        });
         fs::write(&path_uv, "")?;
-        assert_eq!(find_uv_in(&settings, Some(path.as_os_str()), None)?, path_uv);
+        assert_eq!(
+            find_uv_in(&settings, Some(path.as_os_str()), None)?,
+            path_uv
+        );
         assert!(find_uv_in(&settings, None, None).is_err());
         let project = root.join("project");
         fs::create_dir_all(&project)?;
@@ -649,7 +872,16 @@ mod extra_command_tests {
         )
         ?;
         let home = root.join("home");
-        assert_eq!(application_command_for(&location, &["--uninstall".to_string()], None, &home, "Darwin")?, 1);
+        assert_eq!(
+            application_command_for(
+                &location,
+                &["--uninstall".to_string()],
+                None,
+                &home,
+                "Darwin"
+            )?,
+            1
+        );
         let location2 = root.join("location2");
         fs::create_dir_all(location2.join("dist"))?;
         fs::write(
@@ -668,14 +900,16 @@ mod coverage_tests {
     use super::*;
 
     fn root(name: &str) -> Result<PathBuf, Box<dyn std::error::Error>> {
-        let root = std::env::temp_dir().join(format!("ivaldi-command-cov-{name}-{}", std::process::id()));
+        let root =
+            std::env::temp_dir().join(format!("ivaldi-command-cov-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
         fs::create_dir_all(&root)?;
         Ok(root)
     }
 
     #[test]
-    fn covers_host_lookup_icon_validation_and_directory_collection() -> Result<(), Box<dyn std::error::Error>> {
+    fn covers_host_lookup_icon_validation_and_directory_collection(
+    ) -> Result<(), Box<dyn std::error::Error>> {
         let root = root("misc")?;
         let missing = root.join("missing-host");
         std::env::set_var("IVALDI_LAUNCHER_HOST", &missing);
@@ -691,7 +925,12 @@ mod coverage_tests {
         fs::create_dir_all(project.join("pkg/sub"))?;
         fs::write(project.join("pkg/sub/file.py"), "x")?;
         let stage = root.join("stage");
-        collect_to_stage(&project, &stage, &["pkg".to_string(), "pkg/**/*".to_string()], &[])?;
+        collect_to_stage(
+            &project,
+            &stage,
+            &["pkg".to_string(), "pkg/**/*".to_string()],
+            &[],
+        )?;
         assert!(stage.join("pkg/sub/file.py").is_file());
 
         let icon = project.join("icon.png");

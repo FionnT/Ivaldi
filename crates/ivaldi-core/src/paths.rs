@@ -69,9 +69,16 @@ pub(crate) fn set_platform_home_for(
     let location = config.platform.location.clone();
     let home = home.to_path_buf();
     let (app, exec) = if system == "Darwin" {
-        (home.join("Library").join("Application Support").join(&location), home.join(".local").join("bin"))
+        (
+            home.join("Library")
+                .join("Application Support")
+                .join(&location),
+            home.join(".local").join("bin"),
+        )
     } else if system == "Windows" {
-        let local = env("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(|| home.join("AppData").join("Local"));
+        let local = env("LOCALAPPDATA")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| home.join("AppData").join("Local"));
         (
             local.join("Programs").join(&location),
             local.join("Microsoft").join("WindowsApps"),
@@ -110,7 +117,11 @@ pub(crate) fn set_platform_home_for(
     })
 }
 
-pub fn ensure_install_directories(settings: &mut Settings, bundled_dist: &Path, clean: bool) -> Result<()> {
+pub fn ensure_install_directories(
+    settings: &mut Settings,
+    bundled_dist: &Path,
+    clean: bool,
+) -> Result<()> {
     if clean && settings.app.exists() {
         std::fs::remove_dir_all(&settings.app).ok();
     }
@@ -120,11 +131,16 @@ pub fn ensure_install_directories(settings: &mut Settings, bundled_dist: &Path, 
     std::fs::create_dir_all(&settings.uv_cache)?;
 
     let install_dist = settings.app.join("dist");
-    let bundled = bundled_dist.canonicalize().unwrap_or_else(|_| bundled_dist.to_path_buf());
+    let bundled = bundled_dist
+        .canonicalize()
+        .unwrap_or_else(|_| bundled_dist.to_path_buf());
     let install_canonical = install_dist.canonicalize().ok();
     if install_canonical.as_ref() != Some(&bundled) {
         if !bundled_dist.is_dir() {
-            bail!("The bundled installation payload is missing: {}", bundled_dist.display());
+            bail!(
+                "The bundled installation payload is missing: {}",
+                bundled_dist.display()
+            );
         }
         let staged = settings.app.join(".dist.tmp");
         if staged.exists() {
@@ -191,7 +207,10 @@ mod tests {
         let linux_default = set_platform_home_for(config()?, "Linux", home, &no_env)?;
         assert_eq_suffix(&linux_default.app, ".local/share/example.app");
         let windows_default = set_platform_home_for(config()?, "Windows", home, &no_env)?;
-        assert_eq!(windows_default.app, PathBuf::from("/home/user/AppData/Local/Programs/example.app"));
+        assert_eq!(
+            windows_default.app,
+            PathBuf::from("/home/user/AppData/Local/Programs/example.app")
+        );
         assert!(set_platform_home_for(config()?, "Plan9", home, &no_env).is_err());
         Ok(())
     }
@@ -206,7 +225,11 @@ mod tests {
     }
 
     fn assert_eq_suffix(path: &Path, suffix: &str) {
-        assert!(path.to_string_lossy().ends_with(suffix), "{} did not end with {suffix}", path.display());
+        assert!(
+            path.to_string_lossy().ends_with(suffix),
+            "{} did not end with {suffix}",
+            path.display()
+        );
     }
 
     #[test]
@@ -226,12 +249,19 @@ mod tests {
         std::fs::create_dir_all(source.join("nested"))?;
         std::fs::write(source.join("nested/file.txt"), "data")?;
         copy_dir_recursive(&source, &destination)?;
-        assert_eq!(std::fs::read_to_string(destination.join("nested/file.txt"))?, "data");
+        assert_eq!(
+            std::fs::read_to_string(destination.join("nested/file.txt"))?,
+            "data"
+        );
         #[cfg(unix)]
         {
             std::os::unix::fs::symlink("nested/file.txt", source.join("link"))?;
             copy_dir_recursive(&source, &root.join("destination2"))?;
-            assert!(root.join("destination2/link").symlink_metadata()?.file_type().is_symlink());
+            assert!(root
+                .join("destination2/link")
+                .symlink_metadata()?
+                .file_type()
+                .is_symlink());
         }
         std::fs::remove_dir_all(root).ok();
         Ok(())
@@ -272,7 +302,8 @@ mod tests {
         let _ = home_dir();
         std::env::remove_var("SUDO_UID");
         assert!(user_home_from_passwd(999_999).is_none());
-        let root = std::env::temp_dir().join(format!("ivaldi-install-replace-{}", std::process::id()));
+        let root =
+            std::env::temp_dir().join(format!("ivaldi-install-replace-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let home = root.join("home");
         let mut settings = set_platform_home_for(config()?, "Darwin", &home, &|_| None)?;

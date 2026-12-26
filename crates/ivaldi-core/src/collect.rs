@@ -2,7 +2,11 @@ use anyhow::{Context, Result};
 use regex::Regex;
 use std::path::{Path, PathBuf};
 
-pub fn collect_relative_paths(project: &Path, include: &[String], exclude: &[String]) -> Result<Vec<String>> {
+pub fn collect_relative_paths(
+    project: &Path,
+    include: &[String],
+    exclude: &[String],
+) -> Result<Vec<String>> {
     let include_patterns: Vec<(String, Regex)> = include
         .iter()
         .map(|rule| Ok((rule.clone(), glob_to_regex(rule)?)))
@@ -27,7 +31,9 @@ pub fn collect_relative_paths(project: &Path, include: &[String], exclude: &[Str
         if matching_includes.is_empty() {
             continue;
         }
-        let Some(most_specific_include) = matching_includes.iter().map(|rule| specificity(rule)).max() else {
+        let Some(most_specific_include) =
+            matching_includes.iter().map(|rule| specificity(rule)).max()
+        else {
             continue;
         };
 
@@ -44,12 +50,17 @@ pub fn collect_relative_paths(project: &Path, include: &[String], exclude: &[Str
         for candidate in candidates {
             let candidate_string = candidate.to_string_lossy().replace('\\', "/");
             for (rule, regex) in &exclude_patterns {
-                if regex.is_match(&candidate_string) && !matching_exclusions.contains(&rule.as_str()) {
+                if regex.is_match(&candidate_string)
+                    && !matching_exclusions.contains(&rule.as_str())
+                {
                     matching_exclusions.push(rule.as_str());
                 }
             }
         }
-        let most_specific_exclusion = matching_exclusions.iter().map(|rule| specificity(rule)).max();
+        let most_specific_exclusion = matching_exclusions
+            .iter()
+            .map(|rule| specificity(rule))
+            .max();
         if most_specific_exclusion.is_some_and(|exclusion| exclusion > most_specific_include) {
             continue;
         }
@@ -59,7 +70,9 @@ pub fn collect_relative_paths(project: &Path, include: &[String], exclude: &[Str
 }
 
 fn walk(root: &Path, directory: &Path, output: &mut Vec<PathBuf>) -> Result<()> {
-    for entry in std::fs::read_dir(directory).with_context(|| format!("could not read {}", directory.display()))? {
+    for entry in std::fs::read_dir(directory)
+        .with_context(|| format!("could not read {}", directory.display()))?
+    {
         let entry = entry?;
         let path = entry.path();
         let relative = path.strip_prefix(root)?.to_path_buf();
@@ -72,8 +85,14 @@ fn walk(root: &Path, directory: &Path, output: &mut Vec<PathBuf>) -> Result<()> 
 }
 
 fn specificity(rule: &str) -> (usize, isize, usize) {
-    let literal = rule.chars().filter(|character| !"*?[]".contains(*character)).count();
-    let wildcard = rule.chars().filter(|character| "*?[]".contains(*character)).count();
+    let literal = rule
+        .chars()
+        .filter(|character| !"*?[]".contains(*character))
+        .count();
+    let wildcard = rule
+        .chars()
+        .filter(|character| "*?[]".contains(*character))
+        .count();
     (literal, -(wildcard as isize), rule.len())
 }
 
@@ -136,7 +155,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn matches_recursive_and_inline_double_star_patterns() -> Result<(), Box<dyn std::error::Error>> {
+    fn matches_recursive_and_inline_double_star_patterns() -> Result<(), Box<dyn std::error::Error>>
+    {
         let recursive = glob_to_regex("someproject/**/*")?;
         assert!(recursive.is_match("someproject/module.py"));
         assert!(recursive.is_match("someproject/storage/temp/__init__.py"));

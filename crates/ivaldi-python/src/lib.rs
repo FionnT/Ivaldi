@@ -6,16 +6,22 @@ use std::path::Path;
 
 use ivaldi_core::assemble::assemble_launcher as core_assemble_launcher;
 use ivaldi_core::build::{
-    build_project_wheel as core_build_project_wheel, dependency_wheel_command as core_dependency_wheel_command, get_configured_extras as core_get_configured_extras,
-    get_executable_name as core_get_executable_name, prepare_build as core_prepare_build, wheel_requirement as core_wheel_requirement,
+    build_project_wheel as core_build_project_wheel,
+    dependency_wheel_command as core_dependency_wheel_command,
+    get_configured_extras as core_get_configured_extras,
+    get_executable_name as core_get_executable_name, prepare_build as core_prepare_build,
+    wheel_requirement as core_wheel_requirement,
 };
 use ivaldi_core::collect::collect_relative_paths;
 use ivaldi_core::commands::{application_command, build_command, install_command, run_command};
 use ivaldi_core::config::{load_config, validate_location as core_validate_location, AdminMode};
-use ivaldi_core::install::{install_all as core_install_all, is_installed as core_is_installed, uninstall as core_uninstall};
+use ivaldi_core::install::{
+    install_all as core_install_all, is_installed as core_is_installed, uninstall as core_uninstall,
+};
 use ivaldi_core::paths::set_platform_home;
 use ivaldi_core::settings::{
-    check_application_location, extract_pyproject_config_json, format_toml_key as core_format_toml_key, format_toml_value as core_format_toml_value,
+    check_application_location, extract_pyproject_config_json,
+    format_toml_key as core_format_toml_key, format_toml_value as core_format_toml_value,
     is_installed_paths, parse_settings_json, platform_directories, write_ivaldi_config_json,
 };
 use ivaldi_core::version::resolve_project_version;
@@ -34,8 +40,19 @@ fn admin_name(admin: AdminMode) -> &'static str {
 }
 
 #[pyfunction]
-fn assemble_launcher(host: &str, dist: &str, output: &str, metadata_json: Option<&str>) -> PyResult<()> {
-    core_assemble_launcher(Path::new(host), Path::new(dist), Path::new(output), metadata_json).map_err(to_py_error)
+fn assemble_launcher(
+    host: &str,
+    dist: &str,
+    output: &str,
+    metadata_json: Option<&str>,
+) -> PyResult<()> {
+    core_assemble_launcher(
+        Path::new(host),
+        Path::new(dist),
+        Path::new(output),
+        metadata_json,
+    )
+    .map_err(to_py_error)
 }
 
 #[pyfunction]
@@ -47,10 +64,13 @@ fn validate_location(location: &str) -> PyResult<()> {
 fn load_config_dict(py: Python<'_>, path: &str) -> PyResult<Py<PyDict>> {
     let config = load_config(Path::new(path)).map_err(to_py_error)?;
     let result = PyDict::new(py);
-    result.set_item("mode", match config.mode {
-        ivaldi_core::config::Mode::Proxy => "proxy",
-        ivaldi_core::config::Mode::Executor => "executor",
-    })?;
+    result.set_item(
+        "mode",
+        match config.mode {
+            ivaldi_core::config::Mode::Proxy => "proxy",
+            ivaldi_core::config::Mode::Executor => "executor",
+        },
+    )?;
     result.set_item("entrypoint", &config.app.entrypoint)?;
     result.set_item("app_version", &config.app.version)?;
     result.set_item("include_wheels", config.app.include_wheels)?;
@@ -94,10 +114,19 @@ fn is_installed(config_path: &str, bundled_dist: &str) -> PyResult<bool> {
 }
 
 #[pyfunction]
-fn install_runtime(config_path: &str, bundled_dist: &str, executable: Option<&str>) -> PyResult<()> {
+fn install_runtime(
+    config_path: &str,
+    bundled_dist: &str,
+    executable: Option<&str>,
+) -> PyResult<()> {
     let config = load_config(Path::new(config_path)).map_err(to_py_error)?;
     let mut settings = set_platform_home(config).map_err(to_py_error)?;
-    core_install_all(&mut settings, Path::new(bundled_dist), executable.map(Path::new)).map_err(to_py_error)
+    core_install_all(
+        &mut settings,
+        Path::new(bundled_dist),
+        executable.map(Path::new),
+    )
+    .map_err(to_py_error)
 }
 
 #[pyfunction]
@@ -113,7 +142,11 @@ fn project_version(project: &str, dist: &str, fallback: &str) -> PyResult<(Strin
 }
 
 #[pyfunction]
-fn collect_files(project: &str, include: Vec<String>, exclude: Vec<String>) -> PyResult<Vec<String>> {
+fn collect_files(
+    project: &str,
+    include: Vec<String>,
+    exclude: Vec<String>,
+) -> PyResult<Vec<String>> {
     collect_relative_paths(Path::new(project), &include, &exclude).map_err(to_py_error)
 }
 
@@ -133,7 +166,12 @@ fn configured_extras(stage: &str, all_extras: bool) -> PyResult<Vec<String>> {
 }
 
 #[pyfunction]
-fn executable_name(alias: Option<&str>, name: Option<&str>, project_name: &str, is_windows: bool) -> String {
+fn executable_name(
+    alias: Option<&str>,
+    name: Option<&str>,
+    project_name: &str,
+    is_windows: bool,
+) -> String {
     core_get_executable_name(alias, name, project_name, is_windows)
 }
 
@@ -171,7 +209,8 @@ fn platform_directories_json(
     location: &str,
     env: std::collections::HashMap<String, String>,
 ) -> PyResult<String> {
-    let value = platform_directories(system, Path::new(home), location, &env).map_err(to_py_error)?;
+    let value =
+        platform_directories(system, Path::new(home), location, &env).map_err(to_py_error)?;
     serde_json::to_string(&value).map_err(to_py_error)
 }
 
@@ -191,13 +230,22 @@ fn parse_settings_json_rs(config_path: &str, system: &str) -> PyResult<String> {
 }
 
 #[pyfunction]
-fn write_ivaldi_config_json_rs(json_config: &str, destination: &str, schema_url: &str) -> PyResult<()> {
+fn write_ivaldi_config_json_rs(
+    json_config: &str,
+    destination: &str,
+    schema_url: &str,
+) -> PyResult<()> {
     write_ivaldi_config_json(json_config, Path::new(destination), schema_url).map_err(to_py_error)
 }
 
 #[pyfunction]
-fn extract_pyproject_config_json_rs(pyproject: &str, destination: &str, schema_url: &str) -> PyResult<bool> {
-    extract_pyproject_config_json(Path::new(pyproject), Path::new(destination), schema_url).map_err(to_py_error)
+fn extract_pyproject_config_json_rs(
+    pyproject: &str,
+    destination: &str,
+    schema_url: &str,
+) -> PyResult<bool> {
+    extract_pyproject_config_json(Path::new(pyproject), Path::new(destination), schema_url)
+        .map_err(to_py_error)
 }
 
 #[pyfunction]
@@ -213,11 +261,16 @@ fn package_location(py: Python<'_>) -> PyResult<std::path::PathBuf> {
         }
     }
     let file = module.getattr("__file__")?.extract::<String>()?;
-    Ok(std::path::PathBuf::from(file).parent().unwrap_or_else(|| std::path::Path::new(".")).to_path_buf())
+    Ok(std::path::PathBuf::from(file)
+        .parent()
+        .unwrap_or_else(|| std::path::Path::new("."))
+        .to_path_buf())
 }
 
 fn arguments_from_sys(py: Python<'_>) -> PyResult<Vec<String>> {
-    let argv = PyModule::import(py, "sys")?.getattr("argv")?.extract::<Vec<String>>()?;
+    let argv = PyModule::import(py, "sys")?
+        .getattr("argv")?
+        .extract::<Vec<String>>()?;
     Ok(argv.into_iter().skip(1).collect())
 }
 
@@ -230,17 +283,22 @@ fn main(py: Python<'_>, args: Option<Vec<String>>) -> PyResult<i32> {
     };
     let usage = "Usage: ivaldi {build,install,run} [args ...]";
     if arguments.is_empty() || arguments[0] == "-h" || arguments[0] == "--help" {
-        PyModule::import(py, "builtins")?.getattr("print")?.call1((usage,))?;
+        PyModule::import(py, "builtins")?
+            .getattr("print")?
+            .call1((usage,))?;
         return Ok(0);
     }
     let command = arguments[0].as_str();
     let command_args = arguments[1..].to_vec();
     let location = package_location(py)?;
     if command == "run" {
-        return run_command(&location, &command_args).map_err(|error| PyRuntimeError::new_err(error.to_string()));
+        return run_command(&location, &command_args)
+            .map_err(|error| PyRuntimeError::new_err(error.to_string()));
     }
     if !command_args.is_empty() {
-        return Err(PyErr::new::<PySystemExit, _>(format!("{command} does not accept arguments\n{usage}")));
+        return Err(PyErr::new::<PySystemExit, _>(format!(
+            "{command} does not accept arguments\n{usage}"
+        )));
     }
     if command == "build" {
         build_command(&location).map_err(|error| PyRuntimeError::new_err(error.to_string()))?;
@@ -250,7 +308,9 @@ fn main(py: Python<'_>, args: Option<Vec<String>>) -> PyResult<i32> {
         install_command(&location).map_err(|error| PyRuntimeError::new_err(error.to_string()))?;
         return Ok(0);
     }
-    Err(PyErr::new::<PySystemExit, _>(format!("Unknown command: {command}\n{usage}")))
+    Err(PyErr::new::<PySystemExit, _>(format!(
+        "Unknown command: {command}\n{usage}"
+    )))
 }
 
 #[pyfunction]
@@ -270,19 +330,26 @@ fn install(py: Python<'_>) -> PyResult<()> {
 #[pyfunction]
 fn run(py: Python<'_>) -> PyResult<i32> {
     let location = package_location(py)?;
-    run_command(&location, &arguments_from_sys(py)?).map_err(|error| PyRuntimeError::new_err(error.to_string()))
+    run_command(&location, &arguments_from_sys(py)?)
+        .map_err(|error| PyRuntimeError::new_err(error.to_string()))
 }
 
 #[pyfunction]
 #[pyo3(signature = (args=None, executable=None))]
-fn application(py: Python<'_>, args: Option<Vec<String>>, executable: Option<Py<PyAny>>) -> PyResult<Py<PyAny>> {
+fn application(
+    py: Python<'_>,
+    args: Option<Vec<String>>,
+    executable: Option<Py<PyAny>>,
+) -> PyResult<Py<PyAny>> {
     let arguments = match args {
         Some(value) => value,
         None => arguments_from_sys(py)?,
     };
     let executable_path = match executable {
         Some(value) => {
-            let path = PyModule::import(py, "os")?.getattr("fspath")?.call1((value.bind(py),))?;
+            let path = PyModule::import(py, "os")?
+                .getattr("fspath")?
+                .call1((value.bind(py),))?;
             Some(std::path::PathBuf::from(path.extract::<String>()?))
         }
         None => None,

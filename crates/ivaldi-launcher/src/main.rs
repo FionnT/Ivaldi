@@ -2,8 +2,8 @@ use anyhow::{Context, Result};
 use std::path::Path;
 use std::process::ExitCode;
 
-use ivaldi_core::{config, install, paths, payload, run};
 use ivaldi_core::paths::Settings;
+use ivaldi_core::{config, install, paths, payload, run};
 
 fn is_admin() -> bool {
     #[cfg(unix)]
