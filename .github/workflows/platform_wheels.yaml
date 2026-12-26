@@ -28,6 +28,8 @@ jobs:
           python-version: "3.15.3"
           cache: "poetry"
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
       - uses: actions/cache@v4
         with:
           path: |
@@ -42,9 +44,15 @@ jobs:
             ~/.cache/uv
             ~/Library/Caches/uv
             ~/AppData/Local/uv/cache
-          key: ${{ runner.os }}-uv-${{ hashFiles('**/Cargo.lock') }}
+          key: ${{ runner.os }}-uv-${{ hashFiles('**/Cargo.lock', 'pyproject.toml', 'poetry.lock') }}
           restore-keys: ${{ runner.os }}-uv-
       - run: poetry install --only main,dev
+      - name: Check Rust formatting
+        run: cargo fmt --all -- --check
+      - name: Lint Rust
+        run: cargo clippy --all-targets --all-features --workspace -- -D warnings
+      - name: Test Rust
+        run: cargo test --release --workspace
       - name: Build platform-tagged wheel with native launcher and PyO3 extension
         run: poetry run python scripts/build_wheel.py
       - name: Smoke-test installed wheel

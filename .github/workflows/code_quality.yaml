@@ -78,7 +78,7 @@ jobs:
             ~/.cache/uv
             ~/Library/Caches/uv
             ~/AppData/Local/uv/cache
-          key: ${{ runner.os }}-uv-${{ hashFiles('**/Cargo.lock') }}
+          key: ${{ runner.os }}-uv-${{ hashFiles('**/Cargo.lock', 'pyproject.toml', 'poetry.lock') }}
           restore-keys: ${{ runner.os }}-uv-
       - name: Install uv and managed Python for executor coverage
         run: |
