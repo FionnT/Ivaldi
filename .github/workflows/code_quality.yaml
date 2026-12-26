@@ -48,6 +48,10 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: llvm-tools-preview
+      - name: Install uv and managed Python for executor coverage
+        run: |
+          python -m pip install uv
+          uv python install 3.14.5
       - name: Enforce Rust line coverage
         run: python scripts/check_rust_coverage.py --minimum 95
 
