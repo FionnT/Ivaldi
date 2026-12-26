@@ -18,7 +18,7 @@ location = Path(__file__).parent
 usage = "Usage: ivaldi {build,install,run} [args ...]"
 
 
-def main(args: list[str] | None = None) -> int:
+def _main(args: list[str] | None = None) -> int:
     arguments = sys.argv[1:] if args is None else args
     if not arguments or arguments[0] in {"-h", "--help"}:
         print(usage)
@@ -38,19 +38,19 @@ def main(args: list[str] | None = None) -> int:
     raise SystemExit(f"Unknown command: {command}\n{usage}")
 
 
-def build():
+def _build_entrypoint():
     _build(location)
 
 
-def install():
+def _install_entrypoint():
     _install(location)
 
 
-def run() -> int:
+def _run_entrypoint() -> int:
     return _run(location)
 
 
-def application(args: list[str] | None = None, executable: Path | None = None) -> int:
+def _application(args: list[str] | None = None, executable: Path | None = None) -> int:
     """Install the bundled application once, then run it with the given arguments."""
     arguments = list(sys.argv[1:] if args is None else args)
     launcher = Path(sys.argv[0] if executable is None else executable).resolve()
@@ -79,3 +79,13 @@ def application(args: list[str] | None = None, executable: Path | None = None) -
     if needs_admin(settings.platform.admin, "run") and not administrator:
         return run_elevated(launcher, arguments)
     return _run(location, arguments)
+
+
+try:
+    from ivaldi._ivaldi import application, build, install, main, run  # ty: ignore[import-not-found]
+except ImportError:
+    main = _main
+    build = _build_entrypoint
+    install = _install_entrypoint
+    run = _run_entrypoint
+    application = _application
