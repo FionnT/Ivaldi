@@ -1,3 +1,4 @@
+# ruff: file-ignore[unannotated-parameter]
 import gzip
 import hashlib
 import io
@@ -7,9 +8,9 @@ import tarfile
 
 import pytest
 
-from ivaldi.shared.build import PAYLOAD_MAGIC
-
 _ivaldi = pytest.importorskip("ivaldi._ivaldi")
+
+PAYLOAD_MAGIC = b"IVALDI-PAYLOAD01"
 
 
 def write_config(path, mode="executor"):
@@ -55,6 +56,28 @@ def test_pyo3_validates_location():
     assert _ivaldi.validate_location("com.example.app") is None
     with pytest.raises(ValueError, match="relative application subdirectory"):
         _ivaldi.validate_location("../escape")
+
+
+def test_pyo3_settings_and_toml_helpers(temp_path):
+    config = temp_path / "ivaldi.toml"
+    write_config(config, mode="proxy")
+    parsed = _ivaldi.parse_settings_json_rs(str(config), platform.system().lower())
+    assert '"mode":"proxy"' in parsed
+    assert _ivaldi.format_toml_key("company name") == '"company name"'
+    assert _ivaldi.format_toml_value('["one", "two"]') == '["one", "two"]'
+    destination = temp_path / "generated.toml"
+    _ivaldi.write_ivaldi_config_json_rs('{"app":{"entrypoint":"pkg:main"}}', str(destination), "https://example.test/schema.json")
+    assert "entrypoint = \"pkg:main\"" in destination.read_text(encoding="utf-8")
+
+
+def test_pyo3_collect_files(temp_path):
+    project = temp_path / "project"
+    (project / "pkg").mkdir(parents=True)
+    (project / "pkg/__init__.py").touch()
+    (project / "pkg/cache.py").touch()
+    files = _ivaldi.collect_files(str(project), ["pkg/**/*"], ["pkg/cache.py"])
+    assert "pkg/__init__.py" in files
+    assert "pkg/cache.py" not in files
 
 
 def test_pyo3_assemble_launcher_writes_payload(temp_path):

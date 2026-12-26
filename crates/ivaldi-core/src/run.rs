@@ -43,7 +43,7 @@ pub fn run(settings: &Settings, args: &[String], executable: &Path) -> Result<i3
     }
 }
 
-fn run_proxy(settings: &Settings, args: &[String]) -> Result<i32> {
+pub fn run_proxy(settings: &Settings, args: &[String]) -> Result<i32> {
     let python = settings.python.clone();
     let uv = settings.uv.canonicalize().unwrap_or_else(|_| settings.uv.clone());
     let cache = settings.uv_cache.canonicalize().unwrap_or_else(|_| settings.uv_cache.clone());

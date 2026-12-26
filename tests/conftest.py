@@ -15,7 +15,7 @@ def create_test_temp():
     shutil.rmtree(temp)
 
 
-@pytest.fixture(scope="function", autouse=True)
+@pytest.fixture(autouse=True)
 def temp_path():
 
     random_path = "".join(random.choice(string.ascii_uppercase + string.digits) for _ in range(8))

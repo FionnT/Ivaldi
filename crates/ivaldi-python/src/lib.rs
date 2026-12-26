@@ -1,7 +1,7 @@
 use anyhow::Result;
-use pyo3::exceptions::{PySystemExit, PyValueError};
+use pyo3::exceptions::{PyRuntimeError, PySystemExit, PyValueError};
 use pyo3::prelude::*;
-use pyo3::types::{PyDict, PyList};
+use pyo3::types::PyDict;
 use std::path::Path;
 
 use ivaldi_core::assemble::assemble_launcher as core_assemble_launcher;
@@ -10,6 +10,7 @@ use ivaldi_core::build::{
     get_executable_name as core_get_executable_name, prepare_build as core_prepare_build, wheel_requirement as core_wheel_requirement,
 };
 use ivaldi_core::collect::collect_relative_paths;
+use ivaldi_core::commands::{application_command, build_command, install_command, run_command};
 use ivaldi_core::config::{load_config, validate_location as core_validate_location, AdminMode};
 use ivaldi_core::install::{install_all as core_install_all, is_installed as core_is_installed, uninstall as core_uninstall};
 use ivaldi_core::paths::set_platform_home;
@@ -204,32 +205,15 @@ fn version() -> &'static str {
     env!("CARGO_PKG_VERSION")
 }
 
-fn module_attr<'py>(py: Python<'py>, name: &str) -> PyResult<Bound<'py, PyAny>> {
-    Ok(PyModule::import(py, "ivaldi")?.getattr(name)?)
-}
-
-fn ivaldi_location<'py>(py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
-    module_attr(py, "location")
-}
-
-fn resolve_launcher<'py>(py: Python<'py>, executable: Option<Py<PyAny>>) -> PyResult<Bound<'py, PyAny>> {
-    let raw = match executable {
-        Some(value) => value.into_bound(py),
-        None => {
-            let argv = PyModule::import(py, "sys")?.getattr("argv")?;
-            argv.get_item(0)?
+fn package_location(py: Python<'_>) -> PyResult<std::path::PathBuf> {
+    let module = PyModule::import(py, "ivaldi")?;
+    if let Ok(location) = module.getattr("location") {
+        if let Ok(value) = location.extract::<String>() {
+            return Ok(std::path::PathBuf::from(value));
         }
-    };
-    let path = PyModule::import(py, "pathlib")?.getattr("Path")?.call1((raw,))?;
-    path.call_method0("resolve")
-}
-
-fn is_admin_py(py: Python<'_>) -> PyResult<bool> {
-    Ok(module_attr(py, "is_admin")?.call0()?.is_truthy()?)
-}
-
-fn needs_admin_py(py: Python<'_>, admin: &Bound<'_, PyAny>, phase: &str) -> PyResult<bool> {
-    Ok(module_attr(py, "needs_admin")?.call1((admin.clone(), phase))?.is_truthy()?)
+    }
+    let file = module.getattr("__file__")?.extract::<String>()?;
+    Ok(std::path::PathBuf::from(file).parent().unwrap_or_else(|| std::path::Path::new(".")).to_path_buf())
 }
 
 fn arguments_from_sys(py: Python<'_>) -> PyResult<Vec<String>> {
@@ -244,27 +228,26 @@ fn main(py: Python<'_>, args: Option<Vec<String>>) -> PyResult<i32> {
         Some(value) => value,
         None => arguments_from_sys(py)?,
     };
-    let usage = module_attr(py, "usage")?.extract::<String>()?;
+    let usage = "Usage: ivaldi {build,install,run} [args ...]";
     if arguments.is_empty() || arguments[0] == "-h" || arguments[0] == "--help" {
-        PyModule::import(py, "builtins")?.getattr("print")?.call1((&usage,))?;
+        PyModule::import(py, "builtins")?.getattr("print")?.call1((usage,))?;
         return Ok(0);
     }
     let command = arguments[0].as_str();
     let command_args = arguments[1..].to_vec();
-    let location = ivaldi_location(py)?;
+    let location = package_location(py)?;
     if command == "run" {
-        let result = module_attr(py, "_run")?.call1((location, command_args))?;
-        return Ok(result.extract::<i32>()?);
+        return run_command(&location, &command_args).map_err(|error| PyRuntimeError::new_err(error.to_string()));
     }
     if !command_args.is_empty() {
         return Err(PyErr::new::<PySystemExit, _>(format!("{command} does not accept arguments\n{usage}")));
     }
     if command == "build" {
-        module_attr(py, "_build")?.call1((location,))?;
+        build_command(&location).map_err(|error| PyRuntimeError::new_err(error.to_string()))?;
         return Ok(0);
     }
     if command == "install" {
-        module_attr(py, "_install")?.call1((location,))?;
+        install_command(&location).map_err(|error| PyRuntimeError::new_err(error.to_string()))?;
         return Ok(0);
     }
     Err(PyErr::new::<PySystemExit, _>(format!("Unknown command: {command}\n{usage}")))
@@ -272,23 +255,22 @@ fn main(py: Python<'_>, args: Option<Vec<String>>) -> PyResult<i32> {
 
 #[pyfunction]
 fn build(py: Python<'_>) -> PyResult<()> {
-    let location = ivaldi_location(py)?;
-    module_attr(py, "_build")?.call1((location,))?;
+    let location = package_location(py)?;
+    build_command(&location).map_err(|error| PyRuntimeError::new_err(error.to_string()))?;
     Ok(())
 }
 
 #[pyfunction]
 fn install(py: Python<'_>) -> PyResult<()> {
-    let location = ivaldi_location(py)?;
-    module_attr(py, "_install")?.call1((location,))?;
+    let location = package_location(py)?;
+    install_command(&location).map_err(|error| PyRuntimeError::new_err(error.to_string()))?;
     Ok(())
 }
 
 #[pyfunction]
 fn run(py: Python<'_>) -> PyResult<i32> {
-    let location = ivaldi_location(py)?;
-    let result = module_attr(py, "_run")?.call1((location,))?;
-    Ok(result.extract::<i32>()?)
+    let location = package_location(py)?;
+    run_command(&location, &arguments_from_sys(py)?).map_err(|error| PyRuntimeError::new_err(error.to_string()))
 }
 
 #[pyfunction]
@@ -298,52 +280,17 @@ fn application(py: Python<'_>, args: Option<Vec<String>>, executable: Option<Py<
         Some(value) => value,
         None => arguments_from_sys(py)?,
     };
-    let launcher = resolve_launcher(py, executable)?;
-    let location = ivaldi_location(py)?;
-
-    let kwargs = PyDict::new(py);
-    kwargs.set_item("location", &location)?;
-    kwargs.set_item("build", false)?;
-    let settings = module_attr(py, "load_settings")?.call((), Some(&kwargs))?;
-    let admin = settings.getattr("platform")?.getattr("admin")?;
-    let administrator = is_admin_py(py)?;
-
-    if arguments.iter().any(|argument| argument == "--uninstall") {
-        if arguments != ["--uninstall"] {
-            return Err(PyErr::new::<PySystemExit, _>("--uninstall does not accept other arguments"));
+    let executable_path = match executable {
+        Some(value) => {
+            let path = PyModule::import(py, "os")?.getattr("fspath")?.call1((value.bind(py),))?;
+            Some(std::path::PathBuf::from(path.extract::<String>()?))
         }
-        if needs_admin_py(py, &admin, "install")? && !administrator {
-            let result = module_attr(py, "run_elevated")?.call1((launcher, arguments))?;
-            return Ok(result.unbind());
-        }
-        module_attr(py, "_uninstall")?.call1((location,))?;
-        return Ok(0i32.into_pyobject(py)?.into_any().unbind());
-    }
-
-    let installed = module_attr(py, "is_installed")?.call1((settings.clone(),))?.is_truthy()?;
-    let install_kwargs = PyDict::new(py);
-    install_kwargs.set_item("executable", &launcher)?;
-    if !installed && needs_admin_py(py, &admin, "install")? {
-        if !administrator {
-            let result = module_attr(py, "run_elevated")?.call1((launcher, arguments))?;
-            return Ok(result.unbind());
-        }
-        module_attr(py, "_install")?.call((location.clone(),), Some(&install_kwargs))?;
-        if admin.extract::<String>().map(|value| value == "install").unwrap_or(false) {
-            return Ok(0i32.into_pyobject(py)?.into_any().unbind());
-        }
-    } else if !installed {
-        module_attr(py, "_install")?.call((location.clone(),), Some(&install_kwargs))?;
-    }
-
-    if needs_admin_py(py, &admin, "run")? && !administrator {
-        let result = module_attr(py, "run_elevated")?.call1((launcher, arguments))?;
-        return Ok(result.unbind());
-    }
-
-    let argument_list = PyList::new(py, arguments.iter())?;
-    let result = module_attr(py, "_run")?.call1((location, argument_list))?;
-    Ok(result.unbind())
+        None => None,
+    };
+    let location = package_location(py)?;
+    let code = application_command(&location, &arguments, executable_path.as_deref())
+        .map_err(|error| PyRuntimeError::new_err(error.to_string()))?;
+    Ok(code.into_pyobject(py)?.into_any().unbind())
 }
 
 #[pymodule]

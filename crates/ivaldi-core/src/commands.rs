@@ -1,0 +1,356 @@
+use anyhow::{anyhow, bail, Context, Result};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use crate::assemble::assemble_launcher;
+use crate::build::{
+    build_project_wheel, dependency_wheel_command, get_executable_name, prepare_build, wheel_requirement,
+};
+use crate::collect::collect_relative_paths;
+use crate::config::{current_platform_name, load_config, validate_location, AdminMode};
+use crate::install::{install_all, is_installed, uninstall};
+use crate::metadata::{parse_windows_version, LauncherMetadata};
+use crate::paths::set_platform_home;
+use crate::run::run_proxy;
+use crate::settings::{extract_pyproject_config_json, parse_settings_json};
+use crate::version::resolve_project_version;
+
+const SCHEMA_URL: &str = "https://raw.githubusercontent.com/FionnT/Ivaldi/main/ivaldi.schema.json";
+
+pub fn find_config_file(start: &Path) -> Result<PathBuf> {
+    let mut directory = start.to_path_buf();
+    loop {
+        let candidate = directory.join("ivaldi.toml");
+        if candidate.is_file() {
+            let header = fs::read_to_string(&candidate).unwrap_or_default().lines().take(2).collect::<Vec<_>>().join("\n");
+            if header.contains("# Generated from [tool.ivaldi] in pyproject.toml") {
+                let generated = extract_pyproject_config_json(&directory.join("pyproject.toml"), &candidate, SCHEMA_URL)?;
+                if generated {
+                    return Ok(candidate);
+                }
+            }
+            return Ok(candidate);
+        }
+        let pyproject = directory.join("pyproject.toml");
+        if pyproject.is_file() {
+            if extract_pyproject_config_json(&pyproject, &candidate, SCHEMA_URL)? {
+                return Ok(candidate);
+            }
+        }
+        if !directory.pop() {
+            break;
+        }
+    }
+    bail!("Could not find ivaldi.toml or [tool.ivaldi] in pyproject.toml in {} or any parent directory", start.display())
+}
+
+fn collect_to_stage(project: &Path, stage: &Path, include: &[String], exclude: &[String]) -> Result<Vec<PathBuf>> {
+    let mut relatives: Vec<PathBuf> = collect_relative_paths(project, include, exclude)?.into_iter().map(PathBuf::from).collect();
+
+    let pyproject = project.join("pyproject.toml");
+    let requirements = project.join("requirements.txt");
+    let readme = fs::read_dir(project)
+        .ok()
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|entry| entry.path())
+        .find(|path| path.is_file() && path.file_name().and_then(|name| name.to_str()).map(|name| name.eq_ignore_ascii_case("readme.md")).unwrap_or(false))
+        .unwrap_or_else(|| project.join("readme.md"));
+    let configuration = if pyproject.is_file() {
+        Some(pyproject.clone())
+    } else if requirements.is_file() {
+        Some(requirements.clone())
+    } else {
+        None
+    };
+    if configuration.is_none() {
+        let project_name = project
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or("ivaldi-project")
+            .chars()
+            .map(|character| if character.is_ascii_alphanumeric() { character.to_ascii_lowercase() } else { '-' })
+            .collect::<String>();
+        let project_name = project_name.split('-').filter(|part| !part.is_empty()).collect::<Vec<_>>().join("-");
+        let project_name = if project_name.is_empty() { "ivaldi-project".to_string() } else { project_name };
+        let readme_name = readme.file_name().and_then(|name| name.to_str()).unwrap_or("readme.md").to_string();
+        fs::write(
+            project.join("pyproject.toml"),
+            format!(
+                "[build-system]\nrequires = [\"setuptools\"]\nbuild-backend = \"setuptools.build_meta\"\n\n[project]\nname = \"{project_name}\"\nversion = \"0.0.0\"\nreadme = \"{readme_name}\"\n"
+            ),
+        )?;
+        if !readme.is_file() {
+            fs::write(&readme, format!("# {}\n", project.file_name().and_then(|name| name.to_str()).unwrap_or("project")))?;
+        }
+    }
+    let configuration = if pyproject.is_file() { pyproject } else { requirements };
+    for required in [configuration, readme] {
+        if required.is_file() {
+            let relative = required.strip_prefix(project)?.to_path_buf();
+            if !relatives.contains(&relative) {
+                relatives.push(relative);
+            }
+        }
+    }
+    relatives.sort();
+
+    for relative in &relatives {
+        let source = project.join(relative);
+        let target = stage.join(relative);
+        if source.is_dir() {
+            fs::create_dir_all(&target)?;
+        } else if source.is_file() {
+            if let Some(parent) = target.parent() {
+                fs::create_dir_all(parent)?;
+            }
+            fs::copy(&source, &target)?;
+        }
+    }
+    Ok(relatives.into_iter().map(|relative| project.join(relative)).collect())
+}
+
+fn find_uv(settings_json: &serde_json::Value) -> Result<PathBuf> {
+    if let Some(path) = std::env::var_os("PATH") {
+        let name = if cfg!(target_os = "windows") { "uv.exe" } else { "uv" };
+        for directory in std::env::split_paths(&path) {
+            let candidate = directory.join(name);
+            if candidate.is_file() {
+                return Ok(candidate);
+            }
+        }
+    }
+    let version = settings_json["uv"]["version"].as_str().unwrap_or("latest");
+    let tools = std::env::current_dir().ok().map(|cwd| cwd.join(".tools").join(version).join("bin"));
+    if let Some(directory) = tools {
+        let name = if cfg!(target_os = "windows") { "uv.exe" } else { "uv" };
+        let candidate = directory.join(name);
+        if candidate.is_file() {
+            return Ok(candidate);
+        }
+    }
+    bail!("Could not find uv on PATH; install uv or configure Ivaldi build tools")
+}
+
+fn validate_nuitka(settings_json: &serde_json::Value, project: &Path) -> Result<()> {
+    let nuitka = &settings_json["nuitka"];
+    let supported = [
+        "--nofollow-import-to=*.tests",
+        "--nofollow-import-to=tests",
+        "--nofollow-import-to=*.benchmarks",
+        "--nofollow-import-to=_decimal",
+        "--onefile-no-compression",
+        "--remove-output",
+        "--assume-yes-for-downloads",
+        "--no-prefer-source-code",
+        "--static-libpython=no",
+    ];
+    if let Some(args) = nuitka["build_args"].as_array() {
+        let unsupported: Vec<String> = args
+            .iter()
+            .filter_map(|value| value.as_str())
+            .filter(|value| !supported.contains(value))
+            .map(str::to_string)
+            .collect();
+        if !unsupported.is_empty() {
+            bail!(
+                "Unsupported native launcher build_args: {}. Native Ivaldi supports launcher metadata and icon settings directly; remove Nuitka-specific flags.",
+                unsupported.join(", ")
+            );
+        }
+    }
+    if let Some(icon) = nuitka["icon"].as_str() {
+        let icon_path = if Path::new(icon).is_absolute() { PathBuf::from(icon) } else { project.join(icon) };
+        if !icon_path.is_file() {
+            bail!("Could not find the configured Nuitka icon: {}", icon_path.display());
+        }
+    }
+    if cfg!(target_os = "windows") {
+        if nuitka["company_name"].as_str().is_some() {
+            if let Some(version) = settings_json["app"]["version"].as_str() {
+                parse_windows_version(version)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn find_launcher_host(location: &Path) -> Result<PathBuf> {
+    if let Some(configured) = std::env::var_os("IVALDI_LAUNCHER_HOST") {
+        let path = PathBuf::from(configured);
+        if path.is_file() {
+            return Ok(path);
+        }
+        bail!("Configured launcher host does not exist: {}", path.display());
+    }
+    let name = if cfg!(target_os = "windows") { "ivaldi-launcher.exe" } else { "ivaldi-launcher" };
+    let candidates = [
+        location.join("_bin").join(name),
+        location.parent().unwrap_or(location).join("target").join("release").join(name),
+        location.parent().unwrap_or(location).join("target").join("debug").join(name),
+    ];
+    for candidate in candidates {
+        if candidate.is_file() {
+            return Ok(candidate);
+        }
+    }
+    bail!("Could not find the Ivaldi launcher host. Build it with `cargo build --release` or install a packaged Ivaldi wheel.")
+}
+
+pub fn build_command(location: &Path) -> Result<PathBuf> {
+    let cwd = std::env::current_dir()?;
+    let config_file = find_config_file(&cwd)?;
+    let project = config_file.parent().ok_or_else(|| anyhow!("invalid config path"))?.to_path_buf();
+    let settings_json: serde_json::Value = serde_json::from_str(&parse_settings_json(&config_file, &current_platform_name().to_ascii_lowercase())?)?;
+    validate_nuitka(&settings_json, &project)?;
+    let output_dir = project.join("dist");
+    let dist = location.join("dist");
+    let stage = location.join("stage");
+    fs::create_dir_all(&dist)?;
+    fs::create_dir_all(&stage)?;
+    prepare_build(&project, &stage, &dist)?;
+
+    let include: Vec<String> = settings_json["app"]["include"].as_array().into_iter().flatten().filter_map(|value| value.as_str().map(str::to_string)).collect();
+    let exclude: Vec<String> = settings_json["app"]["exclude"].as_array().into_iter().flatten().filter_map(|value| value.as_str().map(str::to_string)).collect();
+    collect_to_stage(&project, &stage, &include, &exclude)?;
+
+    let uv = find_uv(&settings_json)?;
+    let wheel_name = build_project_wheel(&uv, &stage, &dist)?;
+    let wheel = dist.join(&wheel_name);
+    let include_wheels = settings_json["app"]["build"]["include_wheels"].as_bool().unwrap_or(false);
+    let all_extras = settings_json["app"]["build"]["all_extras"].as_bool().unwrap_or(false);
+    if include_wheels {
+        let requirement = wheel_requirement(&wheel, all_extras)?;
+        let uv_build_args: Vec<String> = settings_json["uv"]["build_args"].as_array().into_iter().flatten().filter_map(|value| value.as_str().map(str::to_string)).collect();
+        let uvx_build_args: Vec<String> = settings_json["uvx"]["build_args"].as_array().into_iter().flatten().filter_map(|value| value.as_str().map(str::to_string)).collect();
+        let command = dependency_wheel_command(&uv.to_string_lossy(), &uv_build_args, &uvx_build_args, &requirement, &dist.to_string_lossy());
+        let status = Command::new(&command[0]).args(&command[1..]).current_dir(&project).status().context("could not collect dependency wheels")?;
+        if !status.success() {
+            bail!("Dependency wheel collection failed - exited with code {:?}", status.code().unwrap_or(1));
+        }
+    }
+
+    let host = find_launcher_host(location)?;
+    let platform = &settings_json["platform"];
+    let alias = platform["alias"].as_str();
+    let name = platform["name"].as_str();
+    let project_name = project.file_name().and_then(|value| value.to_str()).unwrap_or("app");
+    let executable_name = get_executable_name(alias, name, project_name, cfg!(target_os = "windows"));
+    let app_version = settings_json["app"]["version"].as_str().unwrap_or("0.0.1");
+    let version = resolve_project_version(&project, &dist, app_version)?.0;
+    let nuitka = &settings_json["nuitka"];
+    let icon = nuitka["icon"].as_str().map(|value| {
+        let path = Path::new(value);
+        if path.is_absolute() { path.to_path_buf() } else { project.join(path) }
+    }).map(|path| path.to_string_lossy().into_owned());
+    let metadata = LauncherMetadata {
+        company_name: nuitka["company_name"].as_str().map(str::to_string),
+        product_name: nuitka["product_name"].as_str().map(str::to_string),
+        file_description: nuitka["file_description"].as_str().map(str::to_string),
+        icon,
+        version: Some(version),
+    };
+    let metadata_json = serde_json::to_string(&metadata)?;
+    let output = output_dir.join(executable_name);
+    assemble_launcher(&host, &dist, &output, Some(&metadata_json))?;
+    Ok(output)
+}
+
+fn runtime_settings(location: &Path) -> Result<crate::paths::Settings> {
+    let config_file = location.join("dist").join("ivaldi.toml");
+    let config = load_config(&config_file)?;
+    validate_location(&config.platform.location)?;
+    let mut settings = set_platform_home(config)?;
+    settings.location = location.to_path_buf();
+    settings.dist = settings.app.join("dist");
+    Ok(settings)
+}
+
+pub fn install_command(location: &Path) -> Result<PathBuf> {
+    let mut settings = runtime_settings(location)?;
+    let bundled = location.join("dist");
+    install_all(&mut settings, &bundled, None)?;
+    Ok(settings.app)
+}
+
+pub fn uninstall_command(location: &Path) -> Result<()> {
+    let settings = runtime_settings(location)?;
+    uninstall(&settings)
+}
+
+pub fn run_command(location: &Path, args: &[String]) -> Result<i32> {
+    let settings = runtime_settings(location)?;
+    run_proxy(&settings, args)
+}
+
+fn is_admin() -> bool {
+    #[cfg(unix)]
+    {
+        unsafe { libc::geteuid() == 0 }
+    }
+    #[cfg(windows)]
+    {
+        #[link(name = "shell32")]
+        extern "system" {
+            fn IsUserAnAdmin() -> i32;
+        }
+        unsafe { IsUserAnAdmin() != 0 }
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        false
+    }
+}
+
+fn run_elevated() -> i32 {
+    if cfg!(target_os = "windows") {
+        eprintln!("Administrator privileges are required; rerun this command as an Administrator");
+    } else {
+        eprintln!("Sudo privileges are required; rerun this command with sudo");
+    }
+    1
+}
+
+pub fn application_command(location: &Path, args: &[String], executable: Option<&Path>) -> Result<i32> {
+    let mut settings = runtime_settings(location)?;
+    let bundled = location.join("dist");
+    let admin = settings.config.platform.admin;
+    if args.iter().any(|argument| argument == "--uninstall") {
+        if args != ["--uninstall"] {
+            bail!("--uninstall does not accept other arguments");
+        }
+        if admin.needs("install") && !is_admin() {
+            return Ok(run_elevated());
+        }
+        uninstall(&settings)?;
+        return Ok(0);
+    }
+    settings.dist = bundled.clone();
+    let installed = is_installed(&settings);
+    if !installed && admin.needs("install") {
+        if !is_admin() {
+            return Ok(run_elevated());
+        }
+        install_all(&mut settings, &bundled, executable)?;
+        if admin.is_install_only() {
+            return Ok(0);
+        }
+    } else if !installed {
+        install_all(&mut settings, &bundled, executable)?;
+    }
+    if admin.needs("run") && !is_admin() {
+        return Ok(run_elevated());
+    }
+    run_proxy(&settings, args)
+}
+
+pub fn admin_mode_name(admin: AdminMode) -> &'static str {
+    match admin {
+        AdminMode::False => "false",
+        AdminMode::True => "true",
+        AdminMode::Install => "install",
+        AdminMode::Run => "run",
+    }
+}
