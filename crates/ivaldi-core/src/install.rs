@@ -592,7 +592,8 @@ pub fn install_alias(settings: &Settings, executable: Option<&Path>) -> Result<O
         }
         fs::rename(&temporary, &destination)?;
     }
-    if !cfg!(target_os = "windows") {
+    #[cfg(unix)]
+    {
         install_shell_alias(alias.as_str(), &destination)?;
         install_shell_path(&settings.exec)?;
         let (config, _) = shell_config();
