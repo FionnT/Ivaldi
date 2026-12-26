@@ -467,13 +467,13 @@ fn install_command_for(location: &Path, home: &Path, system: &str) -> Result<Pat
     Ok(settings.app)
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 fn uninstall_command_for(location: &Path, home: &Path, system: &str) -> Result<()> {
     let settings = runtime_settings_for(location, home, system)?;
     uninstall(&settings)
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 fn run_command_for(location: &Path, home: &Path, system: &str, args: &[String]) -> Result<i32> {
     let settings = runtime_settings_for(location, home, system)?;
     run_proxy(&settings, args)
@@ -658,16 +658,16 @@ mod tests {
     #[test]
     fn helper_commands_and_admin_names() -> Result<(), Box<dyn std::error::Error>> {
         let root = temp_root("helpers")?;
-        let script = root.join("uv");
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
+            let script = root.join("uv");
             fs::write(&script, "#!/bin/sh\nexit 0\n")?;
             fs::set_permissions(&script, fs::Permissions::from_mode(0o755))?;
         }
-        let settings = serde_json::json!({"uv": {"version": "0.12.3"}});
         #[cfg(unix)]
         {
+            let settings = serde_json::json!({"uv": {"version": "0.12.3"}});
             let _ = find_uv(&settings, None);
         }
         assert_eq!(admin_mode_name(crate::config::AdminMode::False), "false");
@@ -682,7 +682,7 @@ mod tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod command_tests {
     use super::*;
     #[cfg(unix)]
@@ -954,7 +954,7 @@ mod coverage_tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod uv_fallback_tests {
     use super::*;
     use std::io::{Read, Write};

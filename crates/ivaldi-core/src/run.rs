@@ -342,6 +342,7 @@ os.environ["IVALDI_EXIT_CODE"] = str(exit_code)
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
     use crate::config::parse_config;
 
     #[test]
@@ -484,7 +485,7 @@ mod executor_tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod coverage_tests {
     use super::*;
     use crate::config::parse_config;

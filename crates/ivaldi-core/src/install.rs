@@ -637,10 +637,12 @@ fn shell_config_for(home: &Path, shell: &str, macos: bool) -> (PathBuf, &'static
     }
 }
 
+#[cfg(unix)]
 fn shell_quote(value: &str) -> String {
     format!("'{}'", value.replace('\'', "'\\''"))
 }
 
+#[cfg(unix)]
 fn upsert_managed_block(
     config: &Path,
     start_marker: &str,
@@ -697,11 +699,6 @@ fn install_shell_alias(alias: &str, source: &Path) -> Result<()> {
     )
 }
 
-#[cfg(not(unix))]
-fn install_shell_alias(_alias: &str, _source: &Path) -> Result<()> {
-    Ok(())
-}
-
 #[cfg(unix)]
 fn install_shell_path(directory: &Path) -> Result<()> {
     let (config, syntax) = shell_config();
@@ -719,11 +716,6 @@ fn install_shell_path(directory: &Path) -> Result<()> {
         &end,
         &format!("{start}\n{command}\n{end}\n"),
     )
-}
-
-#[cfg(not(unix))]
-fn install_shell_path(_directory: &Path) -> Result<()> {
-    Ok(())
 }
 
 pub fn uninstall(settings: &Settings) -> Result<()> {
@@ -1157,7 +1149,7 @@ mod tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod more_tests {
     use super::*;
     use std::io::{Read, Write};
@@ -1347,6 +1339,7 @@ mod coverage_tests {
         Ok(root)
     }
 
+    #[cfg(unix)]
     fn settings_for(root: &Path) -> Result<Settings, Box<dyn std::error::Error>> {
         let mut config = crate::config::parse_config(
             "mode = \"proxy\"\n[app]\nentrypoint = \"pkg:main\"\n[python]\nversion = \"3.14.5\"\n[uv]\nversion = \"1.0\"\n[darwin]\nlocation = \"app\"\nalias = \"app\"\n[linux]\nlocation = \"app\"\nalias = \"app\"\n[windows]\nlocation = \"app\"\nalias = \"app\"\n",
