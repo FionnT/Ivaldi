@@ -212,34 +212,9 @@ fn find_uv_in(
     bail!("Could not find uv on PATH; install uv or configure Ivaldi build tools")
 }
 
-fn validate_nuitka(settings_json: &serde_json::Value, project: &Path) -> Result<()> {
-    let nuitka = &settings_json["nuitka"];
-    let supported = [
-        "--nofollow-import-to=*.tests",
-        "--nofollow-import-to=tests",
-        "--nofollow-import-to=*.benchmarks",
-        "--nofollow-import-to=_decimal",
-        "--onefile-no-compression",
-        "--remove-output",
-        "--assume-yes-for-downloads",
-        "--no-prefer-source-code",
-        "--static-libpython=no",
-    ];
-    if let Some(args) = nuitka["build_args"].as_array() {
-        let unsupported: Vec<String> = args
-            .iter()
-            .filter_map(|value| value.as_str())
-            .filter(|value| !supported.contains(value))
-            .map(str::to_string)
-            .collect();
-        if !unsupported.is_empty() {
-            bail!(
-                "Unsupported native launcher build_args: {}. Native Ivaldi supports launcher metadata and icon settings directly; remove Nuitka-specific flags.",
-                unsupported.join(", ")
-            );
-        }
-    }
-    if let Some(icon) = nuitka["icon"].as_str() {
+fn validate_launcher(settings_json: &serde_json::Value, project: &Path) -> Result<()> {
+    let launcher = &settings_json["launcher"];
+    if let Some(icon) = launcher["icon"].as_str() {
         let icon_path = if Path::new(icon).is_absolute() {
             PathBuf::from(icon)
         } else {
@@ -247,12 +222,12 @@ fn validate_nuitka(settings_json: &serde_json::Value, project: &Path) -> Result<
         };
         if !icon_path.is_file() {
             bail!(
-                "Could not find the configured Nuitka icon: {}",
+                "Could not find the configured launcher icon: {}",
                 icon_path.display()
             );
         }
     }
-    if cfg!(target_os = "windows") && nuitka["company_name"].as_str().is_some() {
+    if cfg!(target_os = "windows") && launcher["company_name"].as_str().is_some() {
         settings_json["app"]["version"]
             .as_str()
             .map(parse_windows_version)
@@ -315,7 +290,7 @@ fn build_command_with(location: &Path, cwd: &Path, uv_override: Option<&Path>) -
         &config_file,
         &current_platform_name().to_ascii_lowercase(),
     )?)?;
-    validate_nuitka(&settings_json, &project)?;
+    validate_launcher(&settings_json, &project)?;
     let output_dir = project.join("dist");
     let dist = location.join("dist");
     let stage = location.join("stage");
@@ -395,8 +370,8 @@ fn build_command_with(location: &Path, cwd: &Path, uv_override: Option<&Path>) -
         get_executable_name(alias, name, project_name, cfg!(target_os = "windows"));
     let app_version = settings_json["app"]["version"].as_str().unwrap_or("0.0.1");
     let version = resolve_project_version(&project, &dist, app_version)?.0;
-    let nuitka = &settings_json["nuitka"];
-    let icon = nuitka["icon"]
+    let launcher = &settings_json["launcher"];
+    let icon = launcher["icon"]
         .as_str()
         .map(|value| {
             let path = Path::new(value);
@@ -408,9 +383,9 @@ fn build_command_with(location: &Path, cwd: &Path, uv_override: Option<&Path>) -
         })
         .map(|path| path.to_string_lossy().into_owned());
     let metadata = LauncherMetadata {
-        company_name: nuitka["company_name"].as_str().map(str::to_string),
-        product_name: nuitka["product_name"].as_str().map(str::to_string),
-        file_description: nuitka["file_description"].as_str().map(str::to_string),
+        company_name: launcher["company_name"].as_str().map(str::to_string),
+        product_name: launcher["product_name"].as_str().map(str::to_string),
+        file_description: launcher["file_description"].as_str().map(str::to_string),
         icon,
         version: Some(version),
     };
@@ -628,20 +603,17 @@ mod tests {
     }
 
     #[test]
-    fn validates_nuitka_and_runtime_settings() -> Result<(), Box<dyn std::error::Error>> {
+    fn validates_launcher_and_runtime_settings() -> Result<(), Box<dyn std::error::Error>> {
         let root = temp_root("validate")?;
         let project = root.join("project");
         fs::create_dir_all(&project)?;
         let settings = serde_json::json!({
             "app": {"version": "1.2.3"},
-            "nuitka": {"build_args": ["--remove-output"], "icon": null, "company_name": "Example"}
+            "launcher": {"icon": null, "company_name": "Example"}
         });
-        assert!(validate_nuitka(&settings, &project).is_ok());
-        let bad = serde_json::json!({"app": {}, "nuitka": {"build_args": ["--clang"]}});
-        assert!(validate_nuitka(&bad, &project).is_err());
-        let missing_icon =
-            serde_json::json!({"app": {}, "nuitka": {"build_args": [], "icon": "missing.png"}});
-        assert!(validate_nuitka(&missing_icon, &project).is_err());
+        assert!(validate_launcher(&settings, &project).is_ok());
+        let missing_icon = serde_json::json!({"app": {}, "launcher": {"icon": "missing.png"}});
+        assert!(validate_launcher(&missing_icon, &project).is_err());
 
         let location = root.join("location");
         fs::create_dir_all(location.join("dist"))?;
@@ -728,7 +700,7 @@ mod command_tests {
         ?;
         fs::write(
             project.join("ivaldi.toml"),
-            "mode = \"proxy\"\n[app]\nentrypoint = \"pkg:main\"\ninclude = [\"pkg/**/*\"]\n[app.build]\ninclude_wheels = true\n[nuitka]\nicon = \"icon.png\"\n[uv]\nversion = \"0.12.3\"\n[python]\nversion = \"3.14.5\"\n[darwin]\nlocation = \"demo\"\nalias = \"demo\"\nadd_to_path = false\n[linux]\nlocation = \"demo\"\nalias = \"demo\"\nadd_to_path = false\n[windows]\nlocation = \"demo\"\nalias = \"demo\"\nadd_to_path = false\n",
+            "mode = \"proxy\"\n[app]\nentrypoint = \"pkg:main\"\ninclude = [\"pkg/**/*\"]\n[app.build]\ninclude_wheels = true\n[launcher]\nicon = \"icon.png\"\n[uv]\nversion = \"0.12.3\"\n[python]\nversion = \"3.14.5\"\n[darwin]\nlocation = \"demo\"\nalias = \"demo\"\nadd_to_path = false\n[linux]\nlocation = \"demo\"\nalias = \"demo\"\nadd_to_path = false\n[windows]\nlocation = \"demo\"\nalias = \"demo\"\nadd_to_path = false\n",
         )
         ?;
         let icon = project.join("icon.png");
@@ -945,9 +917,9 @@ mod coverage_tests {
         fs::write(&icon, "x")?;
         let settings = serde_json::json!({
             "app": {"version": "1.2.3"},
-            "nuitka": {"build_args": [], "icon": "icon.png", "company_name": null}
+            "launcher": {"icon": "icon.png", "company_name": null}
         });
-        assert!(validate_nuitka(&settings, &project).is_ok());
+        assert!(validate_launcher(&settings, &project).is_ok());
         assert!(install_command_for(&root.join("missing"), &root, "Darwin").is_err());
         assert!(uninstall_command(&root.join("missing")).is_err());
         assert!(run_command(&root.join("missing"), &[]).is_err());

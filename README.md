@@ -57,8 +57,7 @@ build_args = []
 version = "3.14.5"
 install_args = []
 
-[nuitka]
-build_args = []
+[launcher]
 company-name = "Example Company"
 product-name = "My Application"
 file-description = "My packaged Python application"
@@ -134,13 +133,13 @@ All default settings and flags are visible in [`crates/ivaldi-core/src/settings.
     description: Which Python or UV version to use for your application.
     `ivaldi build` uses `uv` from `PATH` or a local `.tools` cache; the generated launcher installs the configured managed Python at first run and the executor mode loads its shared libpython.
   install_args:
-    description: Are passed through to the corresponding UV, UVX, Python, and Nuitka commands. 
+    description: Are passed through to the corresponding UV and Python commands.
     note: Overwrites defaults, does not merge them.
     type: list[flag]
     example: ["--compile"]
-[uv,uvx,python,nuitka]:
+[uv,uvx]:
   build_args:
-    description: Are passed through to the corresponding UV, UVX, Python, and Nuitka commands. 
+    description: Are passed through to the corresponding UV and UVX commands.
     note: Overwrites defaults, does not merge them.
     type: list[flag]
     example: ["--compile",]
@@ -166,9 +165,9 @@ All default settings and flags are visible in [`crates/ivaldi-core/src/settings.
       - `true` requires sudo for running and installation.
       - `false` never requires them. 
     type: Literal[true, false, 'install', 'run']
-[nuitka]:
-  description: Legacy launcher metadata settings are handled natively by Ivaldi (`company-name`, `product-name`, `file-description`, `icon`, and `build_args` validation).
-  note: Relative icon paths are resolved from the wrapped project and validated. On Windows, PE VERSIONINFO and icon resources are rewritten natively. On macOS and Linux, metadata/icon resources are embedded natively in Mach-O sections / ELF notes. Ivaldi checks `[project].version`, legacy `[tool.poetry].version`, and built wheel metadata before falling back to `[app].version`. Unsupported Nuitka-specific `build_args` are rejected instead of being silently ignored.
+[launcher]:
+  description: Native launcher metadata and icon settings (`company-name`, `product-name`, `file-description`, `icon`).
+  note: Relative icon paths are resolved from the wrapped project and validated. On Windows, PE VERSIONINFO and icon resources are rewritten natively. On macOS and Linux, metadata/icon resources are embedded natively in Mach-O sections / ELF notes. Ivaldi checks `[project].version`, legacy `[tool.poetry].version`, and built wheel metadata before falling back to `[app].version`.
   company-name:
     description: Company name written to native launcher metadata/resources.
     type: str

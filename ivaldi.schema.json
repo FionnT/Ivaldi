@@ -31,8 +31,8 @@
     "python": {
       "$ref": "#/$defs/python"
     },
-    "nuitka": {
-      "$ref": "#/$defs/nuitka"
+    "launcher": {
+      "$ref": "#/$defs/launcher"
     },
     "darwin": {
       "$ref": "#/$defs/platform"
@@ -175,14 +175,11 @@
         }
       }
     },
-    "nuitka": {
+    "launcher": {
       "type": "object",
-      "description": "Legacy launcher metadata settings handled natively by Ivaldi. Windows uses PE VERSIONINFO/icon resources; macOS and Linux embed native binary metadata/icon resources.",
+      "description": "Native launcher metadata and icon resources. Windows uses PE VERSIONINFO/icon resources; macOS and Linux embed metadata/icon resources in Mach-O sections or ELF notes.",
       "additionalProperties": false,
       "properties": {
-        "build_args": {
-          "$ref": "#/$defs/stringArray"
-        },
         "company-name": {
           "type": "string"
         },

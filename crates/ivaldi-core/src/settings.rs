@@ -193,7 +193,7 @@ pub struct ParsedSettings {
     pub uvx: UvxSettings,
     pub python: PythonSettings,
     pub poetry: PoetrySettings,
-    pub nuitka: NuitkaSettings,
+    pub launcher: LauncherSettings,
     pub platform: PlatformSettings,
 }
 
@@ -252,8 +252,7 @@ pub struct PoetrySettings {
 }
 
 #[derive(Debug, Serialize)]
-pub struct NuitkaSettings {
-    pub build_args: Vec<String>,
+pub struct LauncherSettings {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub company_name: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -364,20 +363,11 @@ pub fn parse_settings_json(config_path: &Path, system: &str) -> Result<String> {
     check_keys(python, &["version", "install_args"], "python")?;
     let poetry = root.get("poetry").unwrap_or(&empty);
     check_keys(poetry, &["version"], "poetry")?;
-    let nuitka = root.get("nuitka").unwrap_or(&empty);
+    let launcher = root.get("launcher").unwrap_or(&empty);
     check_keys(
-        nuitka,
-        &[
-            "build_args",
-            "company-name",
-            "product-name",
-            "file-description",
-            "icon",
-            "company_name",
-            "product_name",
-            "file_description",
-        ],
-        "nuitka",
+        launcher,
+        &["company-name", "product-name", "file-description", "icon"],
+        "launcher",
     )?;
     let platform = root
         .get(system.to_ascii_lowercase().as_str())
@@ -442,25 +432,6 @@ pub fn parse_settings_json(config_path: &Path, system: &str) -> Result<String> {
         version: optional_string(python, "version")?,
         install_args: string_array(python, "install_args", python_install_default)?,
     };
-    let nuitka_default_args = vec![
-        "--nofollow-import-to=*.tests".to_string(),
-        "--nofollow-import-to=tests".to_string(),
-        "--nofollow-import-to=*.benchmarks".to_string(),
-        "--nofollow-import-to=_decimal".to_string(),
-        "--assume-yes-for-downloads".to_string(),
-        "--remove-output".to_string(),
-        "--no-prefer-source-code".to_string(),
-        "--static-libpython=no".to_string(),
-        "--onefile-no-compression".to_string(),
-    ];
-    let get_nuitka = |names: &[&str]| -> Option<String> {
-        for name in names {
-            if let Some(value) = nuitka.get(*name).and_then(|value| value.as_str()) {
-                return Some(value.to_string());
-            }
-        }
-        None
-    };
     let add_to_path = bool_value(platform, "add_to_path", true)?;
     let admin = match platform.get("admin") {
         None => json!(false),
@@ -492,12 +463,11 @@ pub fn parse_settings_json(config_path: &Path, system: &str) -> Result<String> {
         poetry: PoetrySettings {
             version: optional_string(poetry, "version")?,
         },
-        nuitka: NuitkaSettings {
-            build_args: string_array(nuitka, "build_args", nuitka_default_args)?,
-            company_name: get_nuitka(&["company-name", "company_name"]),
-            product_name: get_nuitka(&["product-name", "product_name"]),
-            file_description: get_nuitka(&["file-description", "file_description"]),
-            icon: get_nuitka(&["icon"]),
+        launcher: LauncherSettings {
+            company_name: optional_string(launcher, "company-name")?,
+            product_name: optional_string(launcher, "product-name")?,
+            file_description: optional_string(launcher, "file-description")?,
+            icon: optional_string(launcher, "icon")?,
         },
         platform: PlatformSettings {
             name: optional_string(platform, "name")?,
@@ -659,7 +629,7 @@ mod parsing_tests {
 
     fn config(extra: &str) -> String {
         format!(
-            "mode = \"executor\"\n[app]\nentrypoint = \"pkg:main\"\ninclude = [\"pkg/**/*\"]\nbuild = {{ include_wheels = true, all_extras = true }}\ninstall = {{ strict = true }}\n[uv]\nversion = \"0.12.3\"\nbuild_args = [\"--native-tls\"]\n[uvx]\nbuild_args = [\"--isolated\"]\n[python]\nversion = \"3.14.5\"\n[nuitka]\ncompany-name = \"Example\"\nproduct-name = \"Demo\"\nfile-description = \"Demo CLI\"\nicon = \"icon.png\"\n[darwin]\nlocation = \"example.app\"\nalias = \"example\"\nadmin = \"install\"\n[linux]\nlocation = \"example\"\nalias = \"example\"\n[windows]\nlocation = \"Example\"\nalias = \"example\"\n{extra}"
+            "mode = \"executor\"\n[app]\nentrypoint = \"pkg:main\"\ninclude = [\"pkg/**/*\"]\nbuild = {{ include_wheels = true, all_extras = true }}\ninstall = {{ strict = true }}\n[uv]\nversion = \"0.12.3\"\nbuild_args = [\"--native-tls\"]\n[uvx]\nbuild_args = [\"--isolated\"]\n[python]\nversion = \"3.14.5\"\n[launcher]\ncompany-name = \"Example\"\nproduct-name = \"Demo\"\nfile-description = \"Demo CLI\"\nicon = \"icon.png\"\n[darwin]\nlocation = \"example.app\"\nalias = \"example\"\nadmin = \"install\"\n[linux]\nlocation = \"example\"\nalias = \"example\"\n[windows]\nlocation = \"Example\"\nalias = \"example\"\n{extra}"
         )
     }
 
@@ -673,7 +643,7 @@ mod parsing_tests {
         assert_eq!(value["mode"], "executor");
         assert_eq!(value["app"]["build"]["include_wheels"], true);
         assert_eq!(value["app"]["install"]["compile_bytecode"], true);
-        assert_eq!(value["nuitka"]["company_name"], "Example");
+        assert_eq!(value["launcher"]["company_name"], "Example");
         assert_eq!(value["platform"]["admin"], "install");
         assert_eq!(value["python"]["version"], "3.14.5");
 
