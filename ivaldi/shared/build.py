@@ -1,8 +1,14 @@
+import gzip
+import hashlib
 import logging
+import os
 import platform
 import shutil
+import stat
+import struct
 import subprocess
-import sys
+import tarfile
+import tempfile
 import tomllib
 from email.parser import BytesParser
 from pathlib import Path
@@ -174,31 +180,132 @@ def get_nuitka_metadata_args(settings: Settings) -> list[str]:
     return arguments
 
 
+PAYLOAD_MAGIC = b"IVALDI-PAYLOAD01"
+PAYLOAD_FOOTER_LEN = 8 + 32 + 16
+
+
+def find_launcher_host() -> Path:
+    """Locate the prebuilt Rust launcher host bundled with Ivaldi or built in the workspace."""
+    configured = os.environ.get("IVALDI_LAUNCHER_HOST")
+    if configured:
+        host = Path(configured).expanduser().resolve()
+        if not host.is_file():
+            raise FileNotFoundError(f"Configured launcher host does not exist: {host}")
+        return host
+
+    executable = "ivaldi-launcher.exe" if platform.system() == "Windows" else "ivaldi-launcher"
+    candidates = [
+        Path(__file__).resolve().parents[1] / "_bin" / executable,
+        Path(__file__).resolve().parents[2] / "target" / "release" / executable,
+        Path(__file__).resolve().parents[2] / "target" / "debug" / executable,
+    ]
+    for candidate in candidates:
+        if candidate.is_file():
+            return candidate
+    raise FileNotFoundError("Could not find the Ivaldi launcher host. Build it with `cargo build --release` or install a packaged Ivaldi wheel.")
+
+
+def collect_native_metadata(settings: Settings) -> dict[str, object]:
+    """Collect legacy [nuitka] settings into native launcher metadata."""
+    nuitka = settings.nuitka
+    metadata: dict[str, object] = {}
+    if nuitka.company_name:
+        metadata["company_name"] = nuitka.company_name
+    if nuitka.product_name:
+        metadata["product_name"] = nuitka.product_name
+    if nuitka.file_description:
+        metadata["file_description"] = nuitka.file_description
+    if nuitka.icon:
+        icon = Path(nuitka.icon)
+        if not icon.is_absolute():
+            icon = settings.dirs.project / icon
+        metadata["icon"] = str(icon.resolve())
+    if hasattr(settings, "app") and getattr(settings.app, "version", None):
+        metadata["version"] = settings.app.version
+    return metadata
+
+
+def create_payload_archive(dist: Path, metadata: dict[str, object] | None = None) -> bytes:
+    """Create a deterministic gzip-compressed tar archive of the dist directory."""
+    with tempfile.SpooledTemporaryFile() as buffer:
+        with (
+            gzip.GzipFile(filename="", mode="wb", fileobj=buffer, mtime=0) as compressed,
+            tarfile.open(fileobj=compressed, mode="w") as archive,
+        ):
+            entries = sorted(dist.rglob("*"), key=lambda item: item.relative_to(dist).as_posix())
+            for entry in entries:
+                relative = entry.relative_to(dist)
+                arcname = Path("dist") / relative
+                info = archive.gettarinfo(str(entry), arcname=arcname.as_posix())
+                if entry.is_file():
+                    info.uid = 0
+                    info.gid = 0
+                    info.uname = ""
+                    info.gname = ""
+                    info.mtime = 0
+                    with open(entry, "rb") as file:
+                        archive.addfile(info, file)
+                else:
+                    archive.addfile(info)
+            if metadata:
+                import io
+                import json
+
+                data = json.dumps(metadata, sort_keys=True).encode("utf-8")
+                info = tarfile.TarInfo("dist/.ivaldi-metadata.json")
+                info.size = len(data)
+                info.mode = 0o644
+                info.mtime = 0
+                archive.addfile(info, io.BytesIO(data))
+        buffer.seek(0)
+        return buffer.read()
+
+
+def validate_nuitka_settings(settings: Settings) -> None:
+    """Validate legacy [nuitka] settings for native launcher metadata handling."""
+    # Reuse the existing validation (icon existence/platform and Windows version rules).
+    get_nuitka_metadata_args(settings)
+    supported_flags = {
+        "--nofollow-import-to=*.tests",
+        "--nofollow-import-to=tests",
+        "--nofollow-import-to=*.benchmarks",
+        "--nofollow-import-to=_decimal",
+        "--onefile-no-compression",
+        "--remove-output",
+        "--assume-yes-for-downloads",
+        "--no-prefer-source-code",
+        "--static-libpython=no",
+    }
+    unsupported = [flag for flag in (settings.nuitka.build_args or []) if flag not in supported_flags]
+    if unsupported:
+        raise ValueError(
+            "Unsupported native launcher build_args: "
+            + ", ".join(unsupported)
+            + ". Native Ivaldi supports launcher metadata and icon settings directly; remove Nuitka-specific flags."
+        )
+
+
 def build_executable(location: Path, settings: Settings) -> Path:
-    """Compile Ivaldi as a one-file wrapper containing the installation payload."""
+    """Assemble the native Rust launcher host with the embedded installation payload."""
+    del location
     output_dir = require(settings.dirs.output, "dirs.output")
     output_dir.mkdir(exist_ok=True, parents=True)
     output_name = get_executable_name(settings)
+    validate_nuitka_settings(settings)
 
-    command = [
-        sys.executable,
-        "-m",
-        "nuitka",
-        f"--output-dir={output_dir.resolve()}",
-        f"--output-filename={output_name}",
-        f"--include-data-dir={settings.dirs.dist.resolve()}=ivaldi/dist",
-        f"--onefile-tempdir-spec={{CACHE_DIR}}/{settings.platform.location}",
-        "--onefile-cache-mode=cached",
-        "--mode=onefile",
-        "--python-flag=-m",
-        *(settings.nuitka.build_args or []),
-        *get_nuitka_metadata_args(settings),
-        str(location.resolve()),
-    ]
+    host = find_launcher_host()
+    payload = create_payload_archive(settings.dirs.dist, collect_native_metadata(settings))
+    digest = hashlib.sha256(payload).digest()
+    footer = struct.pack("<Q", len(payload)) + digest + PAYLOAD_MAGIC
 
-    logger.info(f"Running Nuitka build with: command {command!s}")
-    if platform.system() == "Windows":
-        command.insert(-1, "--include-windows-runtime-dlls=yes")
-
-    subprocess.run(command, shell=False, check=True, cwd=location.parent)
-    return output_dir / output_name
+    output = output_dir / output_name
+    temporary = output.with_name(f".{output.name}.tmp")
+    with open(host, "rb") as source, open(temporary, "wb") as target:
+        shutil.copyfileobj(source, target)
+        target.write(payload)
+        target.write(footer)
+    if os.name != "nt":
+        temporary.chmod(temporary.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+    temporary.replace(output)
+    logger.info("Assembled native Ivaldi launcher: %s", output)
+    return output

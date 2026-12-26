@@ -1,0 +1,184 @@
+use anyhow::{anyhow, bail, Context, Result};
+use flate2::read::GzDecoder;
+use sha2::{Digest, Sha256};
+use std::fs::{self, File};
+use std::io::{Read, Seek, SeekFrom};
+use std::path::{Component, Path, PathBuf};
+
+pub const PAYLOAD_MAGIC: &[u8; 16] = b"IVALDI-PAYLOAD01";
+const FOOTER_LEN: u64 = 8 + 32 + 16;
+
+pub struct PayloadInfo {
+    pub payload_offset: u64,
+    pub payload_len: u64,
+    pub checksum: [u8; 32],
+}
+
+pub fn read_payload_info(exe: &Path) -> Result<PayloadInfo> {
+    let mut file = File::open(exe).with_context(|| format!("could not open launcher {}", exe.display()))?;
+    let size = file.seek(SeekFrom::End(0))?;
+    if size < FOOTER_LEN {
+        bail!("launcher does not contain an Ivaldi payload");
+    }
+    file.seek(SeekFrom::End(-(FOOTER_LEN as i64)))?;
+    let mut footer = [0u8; 56];
+    file.read_exact(&mut footer)?;
+    let mut_len = &footer[..8];
+    let payload_len = {
+        let mut bytes = [0u8; 8];
+        bytes.copy_from_slice(mut_len);
+        u64::from_le_bytes(bytes)
+    };
+    let mut checksum = [0u8; 32];
+    checksum.copy_from_slice(&footer[8..40]);
+    if &footer[40..56] != PAYLOAD_MAGIC {
+        bail!("launcher payload magic is missing or invalid");
+    }
+    if payload_len > size.saturating_sub(FOOTER_LEN) {
+        bail!("launcher payload length is invalid");
+    }
+    Ok(PayloadInfo {
+        payload_offset: size - FOOTER_LEN - payload_len,
+        payload_len,
+        checksum,
+    })
+}
+
+pub fn extract_payload(exe: &Path) -> Result<PathBuf> {
+    let info = read_payload_info(exe)?;
+    let mut file = File::open(exe)?;
+    file.seek(SeekFrom::Start(info.payload_offset))?;
+    let mut payload = vec![0u8; info.payload_len as usize];
+    file.read_exact(&mut payload)?;
+
+    let digest = Sha256::digest(&payload);
+    if digest.as_slice() != info.checksum {
+        bail!("launcher payload checksum verification failed");
+    }
+
+    let hash = hex_prefix(&info.checksum, 16);
+    let cache_root = dirs::cache_dir()
+        .or_else(|| dirs::home_dir().map(|home| home.join(".cache")))
+        .ok_or_else(|| anyhow!("could not determine a cache directory"))?;
+    let destination = cache_root.join("ivaldi").join("payloads").join(&hash);
+    if destination.join("dist").join("ivaldi.toml").is_file() {
+        return Ok(destination);
+    }
+
+    let parent = destination
+        .parent()
+        .ok_or_else(|| anyhow!("invalid payload cache directory"))?;
+    fs::create_dir_all(parent)?;
+    let temporary = parent.join(format!(".{}.tmp-{}", hash, std::process::id()));
+    if temporary.exists() {
+        fs::remove_dir_all(&temporary).ok();
+    }
+    fs::create_dir_all(&temporary)?;
+
+    let result = extract_tar_gz(&payload, &temporary).and_then(|_| {
+        if !temporary.join("dist").join("ivaldi.toml").is_file() {
+            bail!("launcher payload does not contain dist/ivaldi.toml");
+        }
+        if destination.exists() {
+            fs::remove_dir_all(&destination).ok();
+        }
+        fs::rename(&temporary, &destination)?;
+        Ok(destination.clone())
+    });
+    if result.is_err() {
+        fs::remove_dir_all(&temporary).ok();
+    }
+    result
+}
+
+fn extract_tar_gz(bytes: &[u8], destination: &Path) -> Result<()> {
+    let decoder = GzDecoder::new(bytes);
+    let mut archive = tar::Archive::new(decoder);
+    for entry in archive.entries().context("could not read payload archive")? {
+        let mut entry = entry?;
+        let relative = entry.path()?.into_owned();
+        if relative.is_absolute() || relative.components().any(|component| matches!(component, Component::ParentDir | Component::RootDir | Component::Prefix(_))) {
+            bail!("payload archive contains an unsafe path: {}", relative.display());
+        }
+        let target = destination.join(&relative);
+        if let Some(parent) = target.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        match entry.header().entry_type() {
+            tar::EntryType::Directory => {
+                fs::create_dir_all(&target)?;
+            }
+            tar::EntryType::Regular => {
+                let mut output = File::create(&target)?;
+                std::io::copy(&mut entry, &mut output)?;
+                #[cfg(unix)]
+                if let Ok(mode) = entry.header().mode() {
+                    use std::os::unix::fs::PermissionsExt;
+                    let _ = fs::set_permissions(&target, fs::Permissions::from_mode(mode));
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+fn hex_prefix(bytes: &[u8], length: usize) -> String {
+    let mut output = String::with_capacity(length);
+    for byte in bytes {
+        if output.len() >= length {
+            break;
+        }
+        output.push_str(&format!("{byte:02x}"));
+    }
+    output.truncate(length);
+    output
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use flate2::write::GzEncoder;
+    use flate2::Compression;
+    use std::io::Write;
+
+    #[test]
+    fn rejects_missing_footer() {
+        let dir = std::env::temp_dir().join(format!("ivaldi-payload-test-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("no-footer");
+        fs::write(&file, b"hello").unwrap();
+        assert!(read_payload_info(&file).is_err());
+        fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn extracts_payload_and_checks_checksum() {
+        let dir = std::env::temp_dir().join(format!("ivaldi-payload-extract-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
+        {
+            let mut builder = tar::Builder::new(&mut encoder);
+            let data = b"[app]\nentrypoint='x:main'\n";
+            let mut header = tar::Header::new_gnu();
+            header.set_size(data.len() as u64);
+            header.set_mode(0o644);
+            header.set_cksum();
+            builder.append_data(&mut header, "dist/ivaldi.toml", &data[..]).unwrap();
+            builder.finish().unwrap();
+        }
+        let payload = encoder.finish().unwrap();
+        let digest = Sha256::digest(&payload);
+        let exe = dir.join("launcher");
+        let mut bytes = b"host".to_vec();
+        bytes.extend_from_slice(&payload);
+        bytes.extend_from_slice(&(payload.len() as u64).to_le_bytes());
+        bytes.extend_from_slice(&digest);
+        bytes.extend_from_slice(PAYLOAD_MAGIC);
+        let mut f = File::create(&exe).unwrap();
+        f.write_all(&bytes).unwrap();
+        let info = read_payload_info(&exe).unwrap();
+        assert_eq!(info.payload_len, payload.len() as u64);
+        fs::remove_dir_all(dir).ok();
+    }
+}

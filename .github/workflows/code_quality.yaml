@@ -37,6 +37,8 @@ jobs:
           python-version: "3.15.3"
           cache: "poetry" # caching pip dependencies
       - run: poetry install --only main,dev
+      - name: Test native Rust launcher
+        run: cargo test --release --workspace
       - run: poetry run pytest --cov=ivaldi
       - name: Coverage comment
         id: coverage_comment

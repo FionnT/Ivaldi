@@ -1,3 +1,5 @@
+from pathlib import Path
+
 import pytest
 
 from ivaldi.types.settings import App, Platform
@@ -33,3 +35,18 @@ def test_platform_normalizes_admin_modes(configured, expected):
 def test_platform_rejects_unknown_admin_mode():
     with pytest.raises(ValueError, match="platform.admin"):
         Platform(admin="sometimes")
+
+
+def test_settings_mode_defaults_to_proxy_and_accepts_executor():
+    from ivaldi.types.enums import Mode
+    from ivaldi.types.settings import Settings
+    from ivaldi.types.settings import Directories
+
+    default = Settings(dirs=Directories(project=Path('.'), dist=Path('dist')))
+    assert default.mode is Mode.PROXY
+
+    executor = Settings(dirs=Directories(project=Path('.'), dist=Path('dist')), mode='executor')
+    assert executor.mode is Mode.EXECUTOR
+
+    with pytest.raises(ValueError, match="mode must be"):
+        Settings(dirs=Directories(project=Path('.'), dist=Path('dist')), mode='invalid')

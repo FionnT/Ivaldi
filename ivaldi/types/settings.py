@@ -1,6 +1,8 @@
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from ivaldi.types.enums import Mode
+
 
 def require[T](value: T | None, name: str) -> T:
     """Return a setting that must have been configured by now, or fail with its name."""
@@ -160,7 +162,17 @@ class Executables:
 
 @dataclass
 class Settings:
+    def __post_init__(self):
+        if not isinstance(self.mode, Mode):
+            if not isinstance(self.mode, str):
+                raise TypeError("mode must be 'proxy' or 'executor'")
+            try:
+                self.mode = Mode(self.mode.lower())
+            except ValueError:
+                raise ValueError("mode must be 'proxy' or 'executor'") from None
+
     dirs: Directories
+    mode: Mode = Mode.PROXY
     app: App = field(default_factory=App)
     bin: Executables = field(default_factory=Executables)
     platform: Platform = field(default_factory=Platform)

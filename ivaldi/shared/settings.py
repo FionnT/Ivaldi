@@ -165,7 +165,7 @@ def parse_settings(config_file: Path, project_folder: Path, dist: Path, stage: P
             f = str(err).replace(".__init__()", "")
             raise KeyError(f)
 
-        settings = Settings(app=app, python=python, uv=uv, uvx=uvx, nuitka=nuitka, dirs=dirs, platform=run_platform)
+        settings = Settings(mode=config.get("mode", "proxy"), app=app, python=python, uv=uv, uvx=uvx, nuitka=nuitka, dirs=dirs, platform=run_platform)
         handle_required_settings(settings)
 
         return settings
@@ -197,7 +197,7 @@ def load_settings(location: Path, build: bool = False) -> Settings:
 def check_application_location(settings: Settings) -> None:
     """Ensure the configured location is a subdirectory, so removing it cannot touch shared directories."""
     location_path = Path(require(settings.platform.location, "platform.location"))
-    if location_path.is_absolute() or location_path == Path(".") or ".." in location_path.parts:
+    if location_path.is_absolute() or location_path == Path() or ".." in location_path.parts:
         raise ValueError("platform.location must be a relative application subdirectory")
 
 

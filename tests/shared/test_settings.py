@@ -180,6 +180,8 @@ def test_ivaldi_schema_defines_standalone_and_tool_table_shape():
     schema = json.loads(schema_path.read_text(encoding="utf-8"))
     assert schema["$schema"].endswith("2020-12/schema")
     assert schema["properties"]["nuitka"]["$ref"] == "#/$defs/nuitka"
+    assert schema["properties"]["mode"]["enum"] == ["proxy", "executor"]
+    assert schema["properties"]["mode"]["default"] == "proxy"
     assert "The same object may be placed under [tool.ivaldi]" in schema["description"]
 
 
@@ -212,12 +214,14 @@ def test_parse_settings_builds_typed_settings(temp_path, monkeypatch):
     assert settings.app.entrypoint == "package:main"
     assert settings.platform.location == "example.app"
     assert settings.dirs.project == temp_path
+    assert settings.mode.value == "proxy"
 
 
 def test_parse_settings_supports_updated_tool_arguments_and_nuitka_metadata(temp_path):
     system = platform.system().lower()
     config = temp_path / "ivaldi.toml"
     config.write_text(
+        "mode='executor'\n"
         "[app]\nentrypoint='package:main'\n"
         "[uv]\nversion='0.12.3'\ninstall_args=['--offline']\nbuild_args=['--native-tls']\n"
         "[uvx]\nbuild_args=['--isolated']\n"
@@ -230,6 +234,7 @@ def test_parse_settings_supports_updated_tool_arguments_and_nuitka_metadata(temp
 
     settings = parse_settings(config, temp_path, temp_path / "dist", temp_path / "stage", temp_path / "output")
 
+    assert settings.mode.value == "executor"
     assert settings.uv.install_args == ["--offline"]
     assert settings.uv.build_args == ["--native-tls"]
     assert settings.uvx.build_args == ["--isolated"]

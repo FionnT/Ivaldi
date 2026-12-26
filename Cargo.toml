@@ -1,0 +1,8 @@
+[workspace]
+resolver = "2"
+members = ["crates/ivaldi-launcher"]
+
+[workspace.package]
+version = "0.9.1"
+edition = "2021"
+license = "MIT"

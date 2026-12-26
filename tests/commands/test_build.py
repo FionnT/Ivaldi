@@ -194,80 +194,64 @@ def test_project_version_warns_when_using_implicit_fallback(temp_path, caplog):
     assert "implicit fallback version 0.0.1" in caplog.text
 
 
-def test_build_executable_adds_windows_runtime_flag(temp_path, monkeypatch):
-    package = temp_path / "ivaldi"
-    payload = package / "dist"
+def test_build_executable_assembles_native_launcher(temp_path, monkeypatch):
+    import gzip
+    import hashlib
+    import io
+    import stat
+    import struct
+    import tarfile
+
+    from ivaldi.shared.build import PAYLOAD_MAGIC
+
+    payload = temp_path / "payload"
     output = temp_path / "output"
-    project = temp_path / "project"
-    payload.mkdir(parents=True)
-    project.mkdir()
-    (project / "pyproject.toml").write_text('[project]\nversion = "4.5.6"\n', encoding="utf-8")
-    settings = SimpleNamespace(
-        app=SimpleNamespace(version="9.9.9"),
-        dirs=SimpleNamespace(dist=payload, output=output, project=project),
-        platform=SimpleNamespace(alias="app.exe", name=None, location="app"),
-        nuitka=Nuitka(build_args=[], company_name="Example Company"),
-    )
-    captured = {}
-    monkeypatch.setattr("ivaldi.shared.build.platform.system", lambda: "Windows")
-    monkeypatch.setattr("ivaldi.shared.build.subprocess.run", lambda command, **kwargs: captured.update(command=command))
-
-    build_executable(package, settings)
-
-    assert "--include-windows-runtime-dlls=yes" in captured["command"]
-    assert "--file-version=4.5.6" in captured["command"]
-    assert "--product-version=4.5.6" in captured["command"]
-
-
-def test_build_executable_embeds_payload_and_uses_platform_alias(temp_path, monkeypatch):
-    package = temp_path / "ivaldi"
-    payload = package / "dist"
-    project = temp_path / "project"
-    output = project / "dist"
-    icon = project / "docs/icon.png"
-    package.mkdir()
     payload.mkdir()
-    icon.parent.mkdir(parents=True)
-    icon.touch()
-    (package / "__main__.py").touch()
+    (payload / "ivaldi.toml").write_text("[app]\nentrypoint='app:main'\n", encoding="utf-8")
+    (payload / "app.whl").write_bytes(b"wheel")
+    host = temp_path / "launcher-host"
+    host.write_bytes(b"HOST-BINARY")
+    monkeypatch.setenv("IVALDI_LAUNCHER_HOST", str(host))
     settings = SimpleNamespace(
         app=SimpleNamespace(version="1.2.3"),
-        dirs=SimpleNamespace(dist=payload, output=output, project=project),
+        dirs=SimpleNamespace(dist=payload, output=output, project=temp_path),
         platform=SimpleNamespace(alias="wrapped-app", name="Wrapped App", location="com.example.wrapped-app"),
-        nuitka=Nuitka(
-            build_args=["--clang"],
-            company_name="Example Company",
-            product_name="Wrapped App",
-            file_description="Wrapped application",
-            icon="docs/icon.png",
-        ),
+        nuitka=Nuitka(build_args=[], company_name="Example Company"),
     )
-    captured = {}
 
-    def execute(command, **kwargs):
-        captured["command"] = command
-        captured["kwargs"] = kwargs
-
-    monkeypatch.setattr("ivaldi.shared.build.subprocess.run", execute)
-
-    executable = build_executable(package, settings)
+    executable = build_executable(temp_path, settings)
 
     expected_name = "wrapped-app.exe" if platform.system() == "Windows" else "wrapped-app"
     assert executable == output / expected_name
-    assert captured["command"][:3] == [sys.executable, "-m", "nuitka"]
-    assert f"--include-data-dir={payload.resolve()}=ivaldi/dist" in captured["command"]
-    assert f"--output-filename={expected_name}" in captured["command"]
-    assert "--onefile-cache-mode=cached" in captured["command"]
-    assert "--onefile-tempdir-spec={CACHE_DIR}/com.example.wrapped-app" in captured["command"]
-    assert "--python-flag=-m" in captured["command"]
-    assert "--clang" in captured["command"]
-    assert "--company-name=Example Company" in captured["command"]
-    assert "--product-name=Wrapped App" in captured["command"]
-    assert "--file-description=Wrapped application" in captured["command"]
-    icon_option = {"Darwin": "macos-app-icon", "Windows": "windows-icon-from-ico", "Linux": "linux-icon"}[platform.system()]
-    assert f"--{icon_option}={icon.resolve()}" in captured["command"]
-    assert captured["command"][-1] == str(package.resolve())
-    assert captured["kwargs"]["cwd"] == temp_path
+    raw = executable.read_bytes()
+    assert raw.startswith(b"HOST-BINARY")
+    payload_len = struct.unpack("<Q", raw[-56:-48])[0]
+    digest = raw[-48:-16]
+    assert raw[-16:] == PAYLOAD_MAGIC
+    payload_bytes = raw[len(b"HOST-BINARY") : len(b"HOST-BINARY") + payload_len]
+    assert hashlib.sha256(payload_bytes).digest() == digest
+    with tarfile.open(fileobj=io.BytesIO(gzip.decompress(payload_bytes)), mode="r:") as archive:
+        assert "dist/ivaldi.toml" in archive.getnames()
+        assert "dist/app.whl" in archive.getnames()
+    if platform.system() != "Windows":
+        assert executable.stat().st_mode & stat.S_IXUSR
+
+
+def test_build_executable_rejects_unsupported_native_build_args(temp_path, monkeypatch):
+    payload = temp_path / "payload"
+    payload.mkdir()
+    host = temp_path / "launcher-host"
+    host.write_bytes(b"HOST")
+    monkeypatch.setenv("IVALDI_LAUNCHER_HOST", str(host))
+    settings = SimpleNamespace(
+        app=SimpleNamespace(version="1.2.3"),
+        dirs=SimpleNamespace(dist=payload, output=temp_path / "output", project=temp_path),
+        platform=SimpleNamespace(alias="wrapped-app", name="Wrapped App", location="com.example.wrapped-app"),
+        nuitka=Nuitka(build_args=["--clang"]),
+    )
+
+    with pytest.raises(ValueError, match="Unsupported native launcher build_args"):
+        build_executable(temp_path, settings)
 
 
 def test_build_uv_downloads_configured_release_when_uv_is_not_on_path(temp_path, monkeypatch):

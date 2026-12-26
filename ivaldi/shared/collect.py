@@ -38,7 +38,7 @@ def collect_files_to_include(exclusion_rules: set[str], include_rules_by_item: d
     collected = []
     for item in included:
         relative_path = item.relative_to(project)
-        matching_exclusions = [rule for path in (relative_path, *relative_path.parents) if path != Path(".") for rule in exclusion_rules if path.full_match(rule)]
+        matching_exclusions = [rule for path in (relative_path, *relative_path.parents) if path != Path() for rule in exclusion_rules if path.full_match(rule)]
         most_specific_include = max(map(_rule_specificity, include_rules_by_item[item]))
         most_specific_exclusion = max(map(_rule_specificity, matching_exclusions), default=None)
 

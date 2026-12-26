@@ -17,6 +17,11 @@ class IVALDI(StrEnum):
     """
 
 
+class Mode(StrEnum):
+    PROXY = "proxy"
+    EXECUTOR = "executor"
+
+
 class UV_ARTIFACTS(StrEnum):
     MACOS = "uv-aarch64-apple-darwin.tar.gz"
     MACOS_INTEL = "uv-x86_64-apple-darwin.tar.gz"

@@ -12,7 +12,11 @@ From the wrapped project:
 ivaldi build
 ```
 
-The command builds the project wheel in an isolated environment, places the wheel and `ivaldi.toml` in the embedded payload, optionally collects dependency wheels, and invokes Nuitka. The generated launcher is written to the project's `dist/` directory using the current platform's `alias`. Nuitka uses cached onefile extraction under a cache directory named by the platform's `location` value.
+The command builds the project wheel in an isolated environment, places the wheel and `ivaldi.toml` in the embedded payload, optionally collects dependency wheels, and assembles the native Rust launcher host with that payload. The generated launcher is written to the project's `dist/` directory using the current platform's `alias`. The launcher embeds a cached, checksum-verified payload.
+
+The native launcher host is built from `crates/ivaldi-launcher` with `cargo build --release` during development, or bundled as a prebuilt binary in packaged Ivaldi wheels. `IVALDI_LAUNCHER_HOST` can point at a specific host binary.
+
+Set the top-level `mode` setting to `proxy` (default) to spawn the managed Python interpreter, or `executor` to load the UV-managed shared `libpython` into the launcher process and execute the wrapped application in-process.
 
 If dependency wheels are requested, Ivaldi uses `uv` from `PATH` when available. Otherwise it downloads the configured UV release into a versioned local tool cache and uses that copy.
 
@@ -27,6 +31,8 @@ Run the compiled launcher with `--uninstall` to remove its installed runtime, co
 Add `ivaldi.toml` to the project being wrapped:
 
 ```toml
+mode = "proxy" # or "executor"
+
 [app]
 entrypoint = "my_package.cli:main"
 include = ["my_package/**/*", "README.md"]
@@ -154,8 +160,8 @@ All default settings and flags are visible in [the ivaldi settings dataclass](ht
       - `false` never requires them. 
     type: Literal[true, false, 'install', 'run']
 [nuitka]:
-  description: Nuitka metadata is passed as `--company-name`, `--product-name`, and `--file-description`. 
-  note: Relative icon paths are resolved from the wrapped project and translated to the platform-specific Nuitka icon option. On Windows, setting `company-name` also passes the wrapped project's version as Nuitka's file and product versions. Ivaldi checks `[project].version`, legacy `[tool.poetry].version`, and built wheel metadata before falling back to `[app].version`. If no version is configured, Ivaldi warns and uses the implicit `0.0.1` fallback. The resolved version must contain one to four numbers between 0 and 65535.
+  description: Legacy launcher metadata settings are handled natively by Ivaldi (`company-name`, `product-name`, `file-description`, `icon`, and `build_args` validation).
+  note: Relative icon paths are resolved from the wrapped project and validated. On Windows, setting `company-name` also validates the wrapped project's version (one to four numbers between 0 and 65535). Ivaldi checks `[project].version`, legacy `[tool.poetry].version`, and built wheel metadata before falling back to `[app].version`. Unsupported Nuitka-specific `build_args` are rejected instead of being silently ignored.
   name: 
     description: The name to give your executable program
     type: str
