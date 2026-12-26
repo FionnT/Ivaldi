@@ -67,12 +67,12 @@ fn application() -> Result<i32> {
         if !is_admin() {
             return Ok(run_elevated());
         }
-        install::install_all(&mut settings, &bundled_dist, Some(&executable))?;
+        install::install_with_ownership(&mut settings, &bundled_dist, Some(&executable))?;
         if settings.config.platform.admin.is_install_only() {
             return Ok(0);
         }
     } else if !installed {
-        install::install_all(&mut settings, &bundled_dist, Some(&executable))?;
+        install::install_with_ownership(&mut settings, &bundled_dist, Some(&executable))?;
     }
 
     if settings.config.platform.admin.needs("run") && !is_admin() {

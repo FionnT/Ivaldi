@@ -192,7 +192,7 @@ All default settings and flags are visible in [`crates/ivaldi-core/src/settings.
 
 ## Development
 
-Requirements: Rust stable (with `rustfmt`, `clippy`, and `llvm-tools-preview`) and Python 3.11+ with Poetry.
+Requirements: Rust stable (with `rustfmt`, `clippy`, and `llvm-tools-preview`) and Python 3.11+ with Poetry and `maturin`.
 
 ```console
 # Build the native launcher host and PyO3 extension into the package tree
@@ -207,6 +207,20 @@ pytest -q
 
 # Build a platform-tagged wheel containing the launcher host and extension
 python scripts/build_wheel.py
+
+# Verify a wheel installs and builds a demo app without Rust or uv on PATH
+python scripts/check_clean_install.py dist/ivaldi-*.whl
+
+# macOS-only process identity smoke test for executor mode
+python scripts/check_macos_keychain.py
 ```
 
 The workspace enforces strict Clippy lints (`clippy::all`, `correctness`, `suspicious`, `complexity`, `perf`, `style`, `unwrap_used`, `expect_used`, `panic`, `todo`, `unimplemented`, `unreachable`, and `dbg_macro`). The Rust coverage check enforces at least 95% line coverage.
+
+
+## Migrating from the Python/Nuitka-based release
+
+- The `[nuitka]` configuration section has been replaced by the native `[launcher]` section (`company-name`, `product-name`, `file-description`, `icon`). The legacy `build_args` setting and underscore aliases are no longer accepted.
+- The launcher is built from the Rust workspace instead of invoking Nuitka. Python internals were removed; the Python package is now only the public shim over `ivaldi._ivaldi`.
+- `pip install ivaldi` installs a platform-tagged wheel containing the prebuilt launcher host and the `abi3` PyO3 extension. Building from source requires Rust stable with the components listed in `rust-toolchain.toml`.
+- Top-level `mode = "proxy"` preserves subprocess execution; `mode = "executor"` runs the application in-process inside the launcher binary.

@@ -26,6 +26,34 @@ files = [
 ]
 
 [[package]]
+name = "maturin"
+version = "1.17.1"
+description = "Build and publish crates with pyo3, cffi and uniffi bindings as well as rust binaries as python packages"
+optional = false
+python-versions = ">=3.7"
+groups = ["dev"]
+files = [
+    {file = "maturin-1.17.1-py3-none-linux_armv6l.whl", hash = "sha256:7fb0415667e7beab8a241284a1c9111ae437950e628f1e93a6f0e0f91ae5ee00"},
+    {file = "maturin-1.17.1-py3-none-macosx_10_12_universal2.macosx_10_12_x86_64.macosx_11_0_arm64.whl", hash = "sha256:6438596b57d6a4a8e7e3e3953ae4772cc6a37aea2270dfe7558b63549a1ad6e3"},
+    {file = "maturin-1.17.1-py3-none-macosx_10_12_x86_64.whl", hash = "sha256:9674e33508c643070b87b8e50cf10905d8a3b9c7d8f117b6ccf13608a3dd955d"},
+    {file = "maturin-1.17.1-py3-none-manylinux2010_i686.manylinux_2_12_i686.musllinux_1_1_i686.whl", hash = "sha256:ecc2f327ed07d4c6f12b388d3c415b3c76d39d320dd0e602388cc8ed69632842"},
+    {file = "maturin-1.17.1-py3-none-manylinux2010_x86_64.manylinux_2_12_x86_64.musllinux_1_1_x86_64.whl", hash = "sha256:74eaa23a15afa1d59c19f47edddc0717dea240ce64b0db1af039fa55df4232bc"},
+    {file = "maturin-1.17.1-py3-none-manylinux2014_aarch64.manylinux_2_17_aarch64.musllinux_1_1_aarch64.whl", hash = "sha256:af99870a7276ffb7c6b67a20f176aec7935b157e6c52267663e9524adfdf88ec"},
+    {file = "maturin-1.17.1-py3-none-manylinux2014_armv7l.manylinux_2_17_armv7l.musllinux_1_1_armv7l.whl", hash = "sha256:0d6e893b51f9675c2d7407f173624488849a8d6e20230c5ea5dad5aca162b67c"},
+    {file = "maturin-1.17.1-py3-none-manylinux2014_ppc64le.manylinux_2_17_ppc64le.musllinux_1_1_ppc64le.whl", hash = "sha256:72afd0f7b54738c5bcf5ca25cfe8945c135ba5d7c662aab654c31094d0142677"},
+    {file = "maturin-1.17.1-py3-none-manylinux2014_s390x.manylinux_2_17_s390x.whl", hash = "sha256:84690f562f3288bf34b6774eadb66d67f79fe5da7c8c524fad8132f45732b12e"},
+    {file = "maturin-1.17.1-py3-none-manylinux_2_31_riscv64.musllinux_1_1_riscv64.whl", hash = "sha256:17726329e59cd6c72185b435e6819968abf64cdd3bc7e89947793dd22108c549"},
+    {file = "maturin-1.17.1-py3-none-win32.whl", hash = "sha256:4b110c96b8e41fb49a63f36565ae135b7f2d6319f9f685c2f8b0f310ecb8c4eb"},
+    {file = "maturin-1.17.1-py3-none-win_amd64.whl", hash = "sha256:cae9e61ab8807248e2dcf3194d160e4dfda31e4485bacfb8ab2361f4db6088bb"},
+    {file = "maturin-1.17.1-py3-none-win_arm64.whl", hash = "sha256:6b0b7de90732323fbad6899201cc8c039908c93667bd4ab9fdecd5046439697f"},
+    {file = "maturin-1.17.1.tar.gz", hash = "sha256:329324a2607b5d17a45c10642e8df224e0ba1821f55d3aa4f5cc4cd596a64c51"},
+]
+
+[package.extras]
+patchelf = ["patchelf"]
+zig = ["ziglang (>=0.10.0)"]
+
+[[package]]
 name = "packaging"
 version = "26.4"
 description = "Core utilities for Python packages"
@@ -145,4 +173,4 @@ files = [
 [metadata]
 lock-version = "2.1"
 python-versions = ">=3.11"
-content-hash = "1a72be389ba694fbed572e40e331bd13d4213a2331c6e22d0b423808592bdfab"
+content-hash = "68eeb09e5a05b6d4baa0d87837a1e306c2cfe82a3152132b30998b7335861786"

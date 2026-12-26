@@ -25,9 +25,13 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - name: Install poetry
         run: pipx install poetry
-      - run: poetry install --only main
+      - run: poetry install --only main,dev
       - name: Build platform-tagged wheel with native launcher and PyO3 extension
         run: python scripts/build_wheel.py
+      - name: Smoke-test installed wheel
+        run: |
+          python -c "import glob, subprocess, sys; subprocess.run([sys.executable, '-m', 'pip', 'install', '--force-reinstall', *glob.glob('dist/*.whl')], check=True)"
+          python -c "import ivaldi; assert ivaldi.version()"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: wheel-${{ matrix.os }}

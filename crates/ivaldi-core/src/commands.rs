@@ -10,7 +10,7 @@ use crate::build::{
 };
 use crate::collect::collect_relative_paths;
 use crate::config::{current_platform_name, load_config, validate_location, AdminMode};
-use crate::install::{install_all, is_installed, uninstall};
+use crate::install::{install_uv_into, install_with_ownership, is_installed, uninstall};
 use crate::metadata::{parse_windows_version, LauncherMetadata};
 use crate::run::run_proxy;
 use crate::settings::{extract_pyproject_config_json, parse_settings_json};
@@ -169,13 +169,39 @@ fn collect_to_stage(
         .collect())
 }
 
-fn find_uv(settings_json: &serde_json::Value) -> Result<PathBuf> {
-    let tools_root = std::env::current_dir().ok();
-    find_uv_in(
+fn find_uv(settings_json: &serde_json::Value, tools_root: Option<&Path>) -> Result<PathBuf> {
+    find_uv_with(
         settings_json,
         std::env::var_os("PATH").as_deref(),
-        tools_root.as_deref(),
+        tools_root,
     )
+}
+
+fn find_uv_with(
+    settings_json: &serde_json::Value,
+    path_env: Option<&std::ffi::OsStr>,
+    tools_root: Option<&Path>,
+) -> Result<PathBuf> {
+    if let Ok(found) = find_uv_in(settings_json, path_env, tools_root) {
+        return Ok(found);
+    }
+    let Some(root) = tools_root else {
+        bail!("Could not find uv on PATH; install uv or configure Ivaldi build tools");
+    };
+    let version = settings_json["uv"]["version"].as_str().unwrap_or("latest");
+    let repo = settings_json["uv"]["repo"]
+        .as_str()
+        .unwrap_or("https://releases.astral.sh/github/uv/releases/download");
+    let install_args: Vec<String> = settings_json["uv"]["install_args"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|value| value.as_str().map(str::to_string))
+        .collect();
+    let tools_app = root.join(".tools").join(version);
+    let bin = tools_app.join("bin");
+    let (uv, _) = install_uv_into(&tools_app, &bin, version, repo, &install_args)?;
+    Ok(uv)
 }
 
 fn find_uv_in(
@@ -314,7 +340,7 @@ fn build_command_with(location: &Path, cwd: &Path, uv_override: Option<&Path>) -
 
     let uv = match uv_override {
         Some(path) => path.to_path_buf(),
-        None => find_uv(&settings_json)?,
+        None => find_uv(&settings_json, Some(location))?,
     };
     let wheel_name = build_project_wheel(&uv, &stage, &dist)?;
     let wheel = dist.join(&wheel_name);
@@ -419,7 +445,7 @@ fn runtime_settings_for(
 pub fn install_command(location: &Path) -> Result<PathBuf> {
     let mut settings = runtime_settings(location)?;
     let bundled = location.join("dist");
-    install_all(&mut settings, &bundled, None)?;
+    install_with_ownership(&mut settings, &bundled, None)?;
     Ok(settings.app)
 }
 
@@ -437,7 +463,7 @@ pub fn run_command(location: &Path, args: &[String]) -> Result<i32> {
 fn install_command_for(location: &Path, home: &Path, system: &str) -> Result<PathBuf> {
     let mut settings = runtime_settings_for(location, home, system)?;
     let bundled = location.join("dist");
-    install_all(&mut settings, &bundled, None)?;
+    install_with_ownership(&mut settings, &bundled, None)?;
     Ok(settings.app)
 }
 
@@ -517,12 +543,12 @@ fn application_command_for(
         if !is_admin() {
             return Ok(run_elevated());
         }
-        install_all(&mut settings, &bundled, executable)?;
+        install_with_ownership(&mut settings, &bundled, executable)?;
         if admin.is_install_only() {
             return Ok(0);
         }
     } else if !installed {
-        install_all(&mut settings, &bundled, executable)?;
+        install_with_ownership(&mut settings, &bundled, executable)?;
     }
     if admin.needs("run") && !is_admin() {
         return Ok(run_elevated());
@@ -642,8 +668,7 @@ mod tests {
         let settings = serde_json::json!({"uv": {"version": "0.12.3"}});
         #[cfg(unix)]
         {
-            let path = find_uv(&settings);
-            assert!(path.is_ok() || path.is_err());
+            let _ = find_uv(&settings, None);
         }
         assert_eq!(admin_mode_name(crate::config::AdminMode::False), "false");
         assert_eq!(admin_mode_name(crate::config::AdminMode::True), "true");
@@ -924,6 +949,70 @@ mod coverage_tests {
         assert!(uninstall_command(&root.join("missing")).is_err());
         assert!(run_command(&root.join("missing"), &[]).is_err());
         assert!(build_command(&root.join("missing")).is_err());
+        fs::remove_dir_all(root).ok();
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod uv_fallback_tests {
+    use super::*;
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+
+    #[cfg(unix)]
+    #[test]
+    fn downloads_configured_uv_when_missing_from_path() -> Result<(), Box<dyn std::error::Error>> {
+        use sha2::{Digest, Sha256};
+        let root = std::env::temp_dir().join(format!("ivaldi-uv-fallback-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root)?;
+        let mut archive = Vec::new();
+        {
+            let encoder =
+                flate2::write::GzEncoder::new(&mut archive, flate2::Compression::default());
+            let mut tar = tar::Builder::new(encoder);
+            for name in ["uv", "uvx"] {
+                let data = b"#!/bin/sh\nexit 0\n";
+                let mut header = tar::Header::new_gnu();
+                header.set_size(data.len() as u64);
+                header.set_mode(0o755);
+                header.set_cksum();
+                tar.append_data(&mut header, format!("top/{name}"), &data[..])?;
+            }
+            tar.finish()?;
+        }
+        let digest = format!("{:x}", Sha256::digest(&archive));
+        let listener = TcpListener::bind("127.0.0.1:0")?;
+        let addr = listener.local_addr()?;
+        let archive_clone = archive.clone();
+        std::thread::spawn(move || {
+            for _ in 0..2 {
+                let Ok((mut stream, _)) = listener.accept() else {
+                    continue;
+                };
+                let mut buffer = [0u8; 4096];
+                let _ = stream.read(&mut buffer);
+                let request = String::from_utf8_lossy(&buffer);
+                let body = if request.contains(".sha256") {
+                    digest.clone().into_bytes()
+                } else {
+                    archive_clone.clone()
+                };
+                let header = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = stream.write_all(header.as_bytes());
+                let _ = stream.write_all(&body);
+            }
+        });
+        let settings =
+            serde_json::json!({"uv": {"version": "1.0", "repo": format!("http://{addr}")}});
+        let uv = find_uv_with(&settings, None, Some(&root))?;
+        assert!(uv.is_file());
+        assert!(uv.to_string_lossy().contains(".tools/1.0/bin"));
+        let _ = find_uv(&settings, None);
         fs::remove_dir_all(root).ok();
         Ok(())
     }

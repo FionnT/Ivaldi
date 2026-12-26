@@ -32,3 +32,8 @@ def test_module_entrypoint_exits_with_application_status(monkeypatch):
     with pytest.raises(SystemExit) as raised:
         runpy.run_module("ivaldi.__main__", run_name="__main__")
     assert raised.value.code == 12
+
+
+def test_main_supports_short_help(capsys):
+    assert ivaldi.main(["-h"]) == 0
+    assert "Usage: ivaldi" in capsys.readouterr().out

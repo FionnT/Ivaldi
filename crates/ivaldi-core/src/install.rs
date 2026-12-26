@@ -25,6 +25,19 @@ pub fn is_installed(settings: &Settings) -> bool {
     true
 }
 
+pub fn install_with_ownership(
+    settings: &mut Settings,
+    bundled_dist: &Path,
+    executable: Option<&Path>,
+) -> Result<()> {
+    let result = install_all(settings, bundled_dist, executable);
+    if let Some(parent) = settings.app.parent() {
+        crate::admin::claim_root_owned(&[parent]);
+    }
+    crate::admin::restore_sudo_ownership(&settings.app);
+    result
+}
+
 pub fn install_all(
     settings: &mut Settings,
     bundled_dist: &Path,
@@ -52,24 +65,46 @@ fn absolute_path(path: &Path) -> PathBuf {
 }
 
 pub fn install_uv(settings: &Settings) -> Result<()> {
+    install_uv_into(
+        &settings.app,
+        &settings.bin,
+        &settings.config.uv.version,
+        &settings.config.uv.repo,
+        &settings.config.uv.install_args,
+    )
+    .map(|_| ())
+}
+
+pub fn install_uv_into(
+    app_dir: &Path,
+    bin_dir: &Path,
+    version: &str,
+    repo: &str,
+    _install_args: &[String],
+) -> Result<(PathBuf, PathBuf)> {
+    fs::create_dir_all(app_dir)?;
     let release = resolve_release()?;
-    let url = format!(
-        "{}/{}/{}",
-        settings.config.uv.repo, settings.config.uv.version, release
-    );
+    let url = format!("{repo}/{version}/{release}");
     let expected_checksum = fetch_expected_checksum(&format!("{url}.sha256"))?;
-    let downloaded = download_with_retries(&url, &settings.app, expected_checksum.as_deref())?;
-    let destination = settings.app.join(&release);
+    let downloaded = download_with_retries(&url, app_dir, expected_checksum.as_deref())?;
+    let destination = app_dir.join(&release);
     if destination.exists() {
         fs::remove_file(&destination).ok();
     }
     fs::rename(&downloaded, &destination)?;
-    extract_uv_archive(&destination, &settings.bin)?;
+    extract_uv_archive(&destination, bin_dir)?;
     fs::remove_file(&destination).ok();
-    if !settings.uv.is_file() || !settings.uvx.is_file() {
+    let suffix = if cfg!(target_os = "windows") {
+        ".exe"
+    } else {
+        ""
+    };
+    let uv = bin_dir.join(format!("uv{suffix}"));
+    let uvx = bin_dir.join(format!("uvx{suffix}"));
+    if !uv.is_file() || !uvx.is_file() {
         bail!("UV archive did not contain the expected executable(s): uv, uvx");
     }
-    Ok(())
+    Ok((uv, uvx))
 }
 
 fn resolve_release() -> Result<String> {
@@ -1208,7 +1243,7 @@ mod more_tests {
                 .and_then(|name| name.to_str())
                 .ok_or("missing filename")?,
         )?;
-        install_all(&mut settings, &dist, None)?;
+        install_with_ownership(&mut settings, &dist, None)?;
         assert!(is_installed(&settings));
         assert!(settings.app.join(".ivaldi-installed").is_file());
         fs::remove_dir_all(root).ok();
