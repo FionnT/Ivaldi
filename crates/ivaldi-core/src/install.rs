@@ -601,18 +601,17 @@ pub fn install_alias(settings: &Settings, executable: Option<&Path>) -> Result<O
     }
     #[cfg(unix)]
     {
-        install_shell_alias(alias.as_str(), &destination, &settings.home)?;
-        install_shell_path(&settings.exec, &settings.home)?;
-        let (config, _) = shell_config_in(&settings.home);
+        let (config, syntax) = shell_config_in(&settings.home, &settings.shell);
+        install_shell_alias(alias.as_str(), &destination, &config, syntax)?;
+        install_shell_path(&settings.exec, &config, syntax)?;
         crate::admin::claim_root_owned(&[&settings.exec, &destination, &config]);
     }
     Ok(Some(destination))
 }
 
 #[cfg(unix)]
-fn shell_config_in(home: &Path) -> (PathBuf, &'static str) {
-    let shell = std::env::var("SHELL").unwrap_or_default();
-    shell_config_for(home, &shell, cfg!(target_os = "macos"))
+fn shell_config_in(home: &Path, shell: &str) -> (PathBuf, &'static str) {
+    shell_config_for(home, shell, cfg!(target_os = "macos"))
 }
 
 #[cfg(unix)]
@@ -707,8 +706,7 @@ fn upsert_managed_block(
 }
 
 #[cfg(unix)]
-fn install_shell_alias(alias: &str, source: &Path, home: &Path) -> Result<()> {
-    let (config, syntax) = shell_config_in(home);
+fn install_shell_alias(alias: &str, source: &Path, config: &Path, syntax: &str) -> Result<()> {
     let quoted = shell_quote(&source.to_string_lossy());
     let command = if syntax == "fish" {
         format!("alias {alias} {quoted}")
@@ -718,7 +716,7 @@ fn install_shell_alias(alias: &str, source: &Path, home: &Path) -> Result<()> {
     let start = format!("# >>> ivaldi alias: {alias} >>>");
     let end = format!("# <<< ivaldi alias: {alias} <<<");
     upsert_managed_block(
-        &config,
+        config,
         &start,
         &end,
         &format!("{start}\n{command}\n{end}\n"),
@@ -726,8 +724,7 @@ fn install_shell_alias(alias: &str, source: &Path, home: &Path) -> Result<()> {
 }
 
 #[cfg(unix)]
-fn install_shell_path(directory: &Path, home: &Path) -> Result<()> {
-    let (config, syntax) = shell_config_in(home);
+fn install_shell_path(directory: &Path, config: &Path, syntax: &str) -> Result<()> {
     let quoted = shell_quote(&directory.to_string_lossy());
     let command = if syntax == "fish" {
         format!("contains -- {quoted} $PATH; or set -gx PATH $PATH {quoted}")
@@ -737,7 +734,7 @@ fn install_shell_path(directory: &Path, home: &Path) -> Result<()> {
     let start = format!("# >>> ivaldi path: {} >>>", directory.display());
     let end = format!("# <<< ivaldi path: {} <<<", directory.display());
     upsert_managed_block(
-        &config,
+        config,
         &start,
         &end,
         &format!("{start}\n{command}\n{end}\n"),
@@ -845,6 +842,7 @@ mod tests {
         settings.python = settings.venv.join("bin/python");
         settings.dist = root.join("dist");
         settings.home = root.join("home");
+        settings.shell = "/bin/zsh".to_string();
         Ok(settings)
     }
 
@@ -1148,8 +1146,8 @@ mod tests {
         assert!(text.contains("export KEEP=true"));
         assert!(text.contains("second"));
         assert!(!text.contains("first"));
-        install_shell_alias("app", &root.join("launcher"), &home)?;
-        install_shell_path(&root.join("bin"), &home)?;
+        install_shell_alias("app", &root.join("launcher"), &config, "posix")?;
+        install_shell_path(&root.join("bin"), &config, "posix")?;
         let text = fs::read_to_string(&config)?;
         assert!(text.contains("export KEEP=true"));
         assert!(text.contains("alias app="));
@@ -1196,7 +1194,7 @@ mod tests {
         fs::write(&target, "export KEEP=true\n")?;
         let link = home.join(".zshrc");
         std::os::unix::fs::symlink(&target, &link)?;
-        install_shell_alias("app", &root.join("launcher"), &home)?;
+        install_shell_alias("app", &root.join("launcher"), &link, "posix")?;
         assert!(fs::symlink_metadata(&link)?.file_type().is_symlink());
         let text = fs::read_to_string(&target)?;
         assert!(text.contains("export KEEP=true"));
@@ -1241,6 +1239,7 @@ mod more_tests {
         settings.python = settings.venv.join("bin/python");
         settings.dist = root.join("dist");
         settings.home = root.join("home");
+        settings.shell = "/bin/zsh".to_string();
         Ok(settings)
     }
 
@@ -1419,6 +1418,7 @@ mod coverage_tests {
         settings.python = settings.venv.join("bin/python");
         settings.dist = root.join("dist");
         settings.home = root.join("home");
+        settings.shell = "/bin/zsh".to_string();
         Ok(settings)
     }
 

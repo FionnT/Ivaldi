@@ -7,6 +7,7 @@ use crate::config::Config;
 pub struct Settings {
     pub config: Config,
     pub home: PathBuf,
+    pub shell: String,
     pub location: PathBuf,
     pub app: PathBuf,
     pub exec: PathBuf,
@@ -58,7 +59,10 @@ pub fn set_platform_home(config: Config) -> Result<Settings> {
     } else {
         "Unsupported"
     };
-    set_platform_home_for(config, system, &home_dir(), &|key| std::env::var_os(key))
+    let mut settings =
+        set_platform_home_for(config, system, &home_dir(), &|key| std::env::var_os(key))?;
+    settings.shell = std::env::var("SHELL").unwrap_or_default();
+    Ok(settings)
 }
 
 pub(crate) fn set_platform_home_for(
@@ -106,6 +110,7 @@ pub(crate) fn set_platform_home_for(
     Ok(Settings {
         config,
         home: home.clone(),
+        shell: String::new(),
         location: PathBuf::new(),
         app,
         exec,
