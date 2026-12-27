@@ -92,22 +92,80 @@ fn venv_site_packages(settings: &Settings, major: &str, minor: &str) -> PathBuf 
     }
 }
 
-fn venv_python(venv: &Path, major: &str, minor: &str) -> Option<PathBuf> {
-    let candidates: Vec<PathBuf> = if cfg!(target_os = "windows") {
-        vec![
-            venv.join("Scripts")
-                .join(format!("python{major}.{minor}.exe")),
-            venv.join("Scripts").join("python3.exe"),
-            venv.join("Scripts").join("python.exe"),
-        ]
-    } else {
-        vec![
-            venv.join("bin").join(format!("python{major}.{minor}")),
-            venv.join("bin").join("python3"),
-            venv.join("bin").join("python"),
-        ]
-    };
-    candidates.into_iter().find(|path| path.is_file())
+enum PythonTarget<'a> {
+    Code(&'a str),
+    Module(&'a str),
+    Script(&'a str),
+    Stdin,
+}
+
+struct PythonInvocation<'a> {
+    isolated: bool,
+    target: PythonTarget<'a>,
+    args: &'a [String],
+}
+
+/// Recognise a Python interpreter invocation (`-c`, `-m`, `-` or a script path).
+///
+/// In executor mode `sys.executable` is the launcher so child processes keep the application's
+/// process identity (macOS keychain, TCC, code signing). The launcher therefore has to behave like
+/// the Python interpreter that `sys.executable` is expected to be.
+fn parse_python_invocation(args: &[String]) -> Option<PythonInvocation<'_>> {
+    let mut isolated = false;
+    let mut index = 0;
+    while index < args.len() {
+        let arg = args[index].as_str();
+        if let Some((target, consumed)) = python_target(args, index) {
+            return Some(PythonInvocation {
+                isolated,
+                target,
+                args: &args[index + consumed..],
+            });
+        }
+        match arg {
+            "-I" => {
+                isolated = true;
+                index += 1;
+            }
+            "-X" | "-W" => {
+                if index + 1 >= args.len() {
+                    return None;
+                }
+                index += 2;
+            }
+            "-E" | "-s" | "-S" | "-u" | "-B" | "-O" | "-OO" | "-b" | "-bb" | "-d" | "-i" | "-q"
+            | "-v" | "-P" | "-R" | "-t" | "-tt" | "-x" => index += 1,
+            _ if arg.starts_with("-X") || arg.starts_with("-W") => index += 1,
+            _ => return None,
+        }
+    }
+    None
+}
+
+fn python_target<'a>(args: &'a [String], index: usize) -> Option<(PythonTarget<'a>, usize)> {
+    let arg = args.get(index)?.as_str();
+    if arg == "-c" {
+        return Some((PythonTarget::Code(args.get(index + 1)?), 2));
+    }
+    if let Some(code) = arg.strip_prefix("-c").filter(|code| !code.is_empty()) {
+        return Some((PythonTarget::Code(code), 1));
+    }
+    if arg == "-m" {
+        return Some((PythonTarget::Module(args.get(index + 1)?), 2));
+    }
+    if let Some(module) = arg.strip_prefix("-m").filter(|module| !module.is_empty()) {
+        return Some((PythonTarget::Module(module), 1));
+    }
+    if arg == "-" {
+        return Some((PythonTarget::Stdin, 1));
+    }
+    if arg.starts_with('-') {
+        return None;
+    }
+    if arg.ends_with(".py") || Path::new(arg).is_file() {
+        return Some((PythonTarget::Script(arg), 1));
+    }
+    None
 }
 
 fn candidate_base_roots(settings: &Settings, major: &str, minor: &str) -> Vec<PathBuf> {
@@ -222,32 +280,23 @@ fn run_executor(settings: &Settings, args: &[String], executable: &Path) -> Resu
         .canonicalize()
         .unwrap_or_else(|_| settings.app.clone());
     let site_packages = site_packages.canonicalize().unwrap_or(site_packages);
-    let python = venv_python(&venv_root, &major, &minor).ok_or_else(|| {
-        anyhow!(
-            "could not locate the Python interpreter in {}",
-            venv_root.display()
-        )
-    })?;
+    let layout = BootstrapLayout {
+        launcher: &launcher,
+        venv: &venv_root,
+        base: &base_root,
+        site_packages: &site_packages,
+        app_dir: &app_root,
+    };
 
-    let script = build_bootstrap_script(
-        &BootstrapLayout {
-            launcher: &launcher,
-            executable: &python,
-            venv: &venv_root,
-            base: &base_root,
-            site_packages: &site_packages,
-            app_dir: &app_root,
-        },
-        &settings.config.app.entrypoint,
-        args,
-    )?;
+    let script = match parse_python_invocation(args) {
+        Some(invocation) => build_python_bootstrap_script(&layout, &invocation)?,
+        None => build_bootstrap_script(&layout, &settings.config.app.entrypoint, args)?,
+    };
     let script =
         CString::new(script).map_err(|_| anyhow!("bootstrap script contains a NUL byte"))?;
 
     // CPython uses PYTHONHOME during initialization to locate the base stdlib.
     std::env::set_var("PYTHONHOME", &base_root);
-    // sys.executable must be a real Python interpreter, so expose the launcher separately.
-    std::env::set_var("IVALDI_LAUNCHER", &launcher);
 
     #[cfg(unix)]
     let library = unsafe {
@@ -296,11 +345,39 @@ fn run_executor(settings: &Settings, args: &[String], executable: &Path) -> Resu
 
 struct BootstrapLayout<'a> {
     launcher: &'a Path,
-    executable: &'a Path,
     venv: &'a Path,
     base: &'a Path,
     site_packages: &'a Path,
     app_dir: &'a Path,
+}
+
+/// Python lines shared by the application and interpreter bootstrap scripts.
+///
+/// `sys.executable` stays the launcher: it carries the signed application identity that macOS
+/// keychain and TCC prompts are attributed to, including in child processes.
+fn bootstrap_preamble(layout: &BootstrapLayout) -> Result<String> {
+    let literal = |value: &str| -> Result<String> { Ok(serde_json::to_string(value)?) };
+    let launcher = literal(&layout.launcher.to_string_lossy())?;
+    let venv = literal(&layout.venv.to_string_lossy())?;
+    let base = literal(&layout.base.to_string_lossy())?;
+    let site_packages = literal(&layout.site_packages.to_string_lossy())?;
+
+    Ok(format!(
+        r#"import os
+import sys
+
+sys.executable = {launcher}
+sys._base_executable = {launcher}
+sys.prefix = {venv}
+sys.exec_prefix = {venv}
+sys.base_prefix = {base}
+sys.base_exec_prefix = {base}
+site_packages = {site_packages}
+if site_packages not in sys.path:
+    sys.path.append(site_packages)
+os.environ.pop("PYTHONHOME", None)
+"#
+    ))
 }
 
 fn build_bootstrap_script(
@@ -309,35 +386,20 @@ fn build_bootstrap_script(
     args: &[String],
 ) -> Result<String> {
     let literal = |value: &str| -> Result<String> { Ok(serde_json::to_string(value)?) };
-    let launcher = literal(&layout.launcher.to_string_lossy())?;
-    let executable = literal(&layout.executable.to_string_lossy())?;
-    let venv = literal(&layout.venv.to_string_lossy())?;
-    let base = literal(&layout.base.to_string_lossy())?;
-    let site_packages = literal(&layout.site_packages.to_string_lossy())?;
+    let preamble = bootstrap_preamble(layout)?;
     let app_dir = literal(&layout.app_dir.to_string_lossy())?;
     let entrypoint = literal(entrypoint)?;
     let args = serde_json::to_string(args)?;
 
     Ok(format!(
         r#"
-import os
-import sys
+{preamble}
 import importlib
 
-sys.executable = {executable}
-os.environ["IVALDI_LAUNCHER"] = {launcher}
-sys.prefix = {venv}
-sys.exec_prefix = {venv}
-sys.base_prefix = {base}
-sys.base_exec_prefix = {base}
-site_packages = {site_packages}
-if site_packages not in sys.path:
-    sys.path.append(site_packages)
 app_dir = {app_dir}
 os.chdir(app_dir)
 if app_dir not in sys.path:
     sys.path.insert(0, app_dir)
-os.environ.pop("PYTHONHOME", None)
 
 entrypoint = {entrypoint}
 args = {args}
@@ -375,6 +437,73 @@ os.environ["IVALDI_EXIT_CODE"] = str(exit_code)
     ))
 }
 
+fn build_python_bootstrap_script(
+    layout: &BootstrapLayout,
+    invocation: &PythonInvocation,
+) -> Result<String> {
+    let literal = |value: &str| -> Result<String> { Ok(serde_json::to_string(value)?) };
+    let preamble = bootstrap_preamble(layout)?;
+    let args = serde_json::to_string(invocation.args)?;
+    let cwd_path = if invocation.isolated {
+        ""
+    } else {
+        "sys.path.insert(0, \"\")\n"
+    };
+    let script_path = if invocation.isolated {
+        ""
+    } else {
+        "sys.path.insert(0, os.path.dirname(os.path.abspath(_ivaldi_script)))\n"
+    };
+    let body = match invocation.target {
+        PythonTarget::Code(code) => format!(
+            r#"sys.argv = ["-c", *{args}]
+{cwd_path}exec(compile({code}, "<string>", "exec"))"#,
+            code = literal(code)?,
+        ),
+        PythonTarget::Module(module) => format!(
+            r#"import runpy
+
+sys.argv = [{module}, *{args}]
+{cwd_path}runpy.run_module({module}, run_name="__main__", alter_sys=True)"#,
+            module = literal(module)?,
+        ),
+        PythonTarget::Script(script) => format!(
+            r#"import runpy
+
+_ivaldi_script = {script}
+sys.argv = [_ivaldi_script, *{args}]
+{script_path}runpy.run_path(_ivaldi_script, run_name="__main__")"#,
+            script = literal(script)?,
+        ),
+        PythonTarget::Stdin => format!(
+            r#"sys.argv = ["-", *{args}]
+{cwd_path}exec(compile(sys.stdin.read(), "<stdin>", "exec"))"#,
+        ),
+    };
+    let body = body
+        .lines()
+        .map(|line| format!("    {line}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+
+    Ok(format!(
+        r#"
+{preamble}
+try:
+{body}
+    _ivaldi_exit_code = 0
+except SystemExit as _ivaldi_error:
+    _ivaldi_exit_code = _ivaldi_error.code
+if _ivaldi_exit_code is None:
+    _ivaldi_exit_code = 0
+if not isinstance(_ivaldi_exit_code, int):
+    print(_ivaldi_exit_code, file=sys.stderr)
+    _ivaldi_exit_code = 1
+os.environ["IVALDI_EXIT_CODE"] = str(_ivaldi_exit_code)
+"#
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -391,22 +520,61 @@ mod tests {
         let command = entrypoint_command("pkg:main", python, &["a".to_string()]);
         assert_eq!(command[0], "/venv/bin/python");
         assert!(command.contains(&"pkg".to_string()));
-        let script = build_bootstrap_script(
-            &BootstrapLayout {
-                launcher: Path::new("/launcher"),
-                executable: Path::new("/venv/bin/python"),
-                venv: Path::new("/venv"),
-                base: Path::new("/base"),
-                site_packages: Path::new("/venv/lib/site-packages"),
-                app_dir: Path::new("/app"),
-            },
-            "pkg:main",
-            &["arg".to_string()],
-        )?;
-        assert!(script.contains("sys.executable = \"/venv/bin/python\""));
-        assert!(script.contains("os.environ[\"IVALDI_LAUNCHER\"] = \"/launcher\""));
+        let layout = BootstrapLayout {
+            launcher: Path::new("/launcher"),
+            venv: Path::new("/venv"),
+            base: Path::new("/base"),
+            site_packages: Path::new("/venv/lib/site-packages"),
+            app_dir: Path::new("/app"),
+        };
+        let script = build_bootstrap_script(&layout, "pkg:main", &["arg".to_string()])?;
+        assert!(script.contains("sys.executable = \"/launcher\""));
         assert!(script.contains("entrypoint = \"pkg:main\""));
         assert_eq!(version_parts("3.14.5"), ("3".to_string(), "14".to_string()));
+
+        let args = |values: &[&str]| {
+            values
+                .iter()
+                .map(|value| value.to_string())
+                .collect::<Vec<_>>()
+        };
+        let code_args = args(&["-c", "print(1)", "a"]);
+        let invocation = parse_python_invocation(&code_args).ok_or("missing code invocation")?;
+        assert!(matches!(invocation.target, PythonTarget::Code("print(1)")));
+        assert_eq!(invocation.args, ["a".to_string()]);
+        let isolated_args = args(&["-I", "-c", "pass"]);
+        assert!(
+            parse_python_invocation(&isolated_args)
+                .ok_or("missing isolated invocation")?
+                .isolated
+        );
+        let module_args = args(&["-m", "pkg.mod", "a"]);
+        let invocation =
+            parse_python_invocation(&module_args).ok_or("missing module invocation")?;
+        assert!(matches!(invocation.target, PythonTarget::Module("pkg.mod")));
+        let script_args = args(&["/tmp/script.py", "a"]);
+        let script_invocation =
+            parse_python_invocation(&script_args).ok_or("missing script invocation")?;
+        assert!(matches!(
+            script_invocation.target,
+            PythonTarget::Script("/tmp/script.py")
+        ));
+        let stdin_args = args(&["-"]);
+        assert!(matches!(
+            parse_python_invocation(&stdin_args)
+                .ok_or("missing stdin invocation")?
+                .target,
+            PythonTarget::Stdin
+        ));
+        let app_args = args(&["aura", "me@example.com"]);
+        assert!(parse_python_invocation(&app_args).is_none());
+        let help_args = args(&["--help"]);
+        assert!(parse_python_invocation(&help_args).is_none());
+        assert!(parse_python_invocation(&[]).is_none());
+
+        let python_script = build_python_bootstrap_script(&layout, &script_invocation)?;
+        assert!(python_script.contains("sys.executable = \"/launcher\""));
+        assert!(python_script.contains("runpy.run_path(_ivaldi_script, run_name=\"__main__\")"));
         Ok(())
     }
 
@@ -502,14 +670,23 @@ mod executor_tests {
         std::fs::create_dir_all(venv.join("bin"))?;
         let venv_python = venv.join("bin/python3.14");
         std::os::unix::fs::symlink(&managed_python, &venv_python)?;
-        let expected_executable = venv.canonicalize()?.join("bin/python3.14");
+        let executable = root.join("launcher");
+        std::fs::write(&executable, "")?;
+        let expected_executable = executable.canonicalize()?;
+        let identity = format!(
+            "import sys\nassert sys.executable == {executable:?}\n",
+            executable = expected_executable.to_string_lossy(),
+        );
         std::fs::write(
             site.join("demo_mod.py"),
-            format!(
-                "import os\nimport sys\n\ndef main():\n    assert sys.executable == {executable:?}\n    assert os.environ[\"IVALDI_LAUNCHER\"].endswith(\"launcher\")\n    return 7\n",
-                executable = expected_executable.to_string_lossy(),
-            ),
+            format!("{identity}\ndef main():\n    return 7\n"),
         )?;
+        std::fs::write(
+            site.join("demo_module.py"),
+            format!("{identity}raise SystemExit(12)\n"),
+        )?;
+        let script = app.join("demo_script.py");
+        std::fs::write(&script, format!("{identity}raise SystemExit(11)\n"))?;
         std::fs::write(
             venv.join("pyvenv.cfg"),
             format!(
@@ -526,10 +703,32 @@ mod executor_tests {
         settings.venv = venv;
         settings.bin = root.join("bin");
         settings.python = settings.venv.join("bin/python");
-        let executable = root.join("launcher");
-        std::fs::write(&executable, "")?;
         let code = run_executor(&settings, &["a".to_string()], &executable)?;
         assert_eq!(code, 7);
+
+        let code = run_executor(
+            &settings,
+            &[
+                "-I".to_string(),
+                "-c".to_string(),
+                format!("{identity}assert sys.argv == ['-c', 'x']\nraise SystemExit(13)\n"),
+                "x".to_string(),
+            ],
+            &executable,
+        )?;
+        assert_eq!(code, 13);
+        let code = run_executor(
+            &settings,
+            &[script.to_string_lossy().into_owned()],
+            &executable,
+        )?;
+        assert_eq!(code, 11);
+        let code = run_executor(
+            &settings,
+            &["-m".to_string(), "demo_module".to_string()],
+            &executable,
+        )?;
+        assert_eq!(code, 12);
         let _ = std::fs::remove_dir_all(root);
         Ok(())
     }
