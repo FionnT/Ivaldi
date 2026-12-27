@@ -346,18 +346,23 @@ pub struct PythonDownload {
     pub url: String,
 }
 
+#[cfg(target_os = "macos")]
 fn uv_os_name() -> &'static str {
-    if cfg!(target_os = "macos") {
-        "macos"
-    } else if cfg!(target_os = "windows") {
-        "windows"
-    } else {
-        "linux"
-    }
+    "macos"
 }
 
-fn uv_arch_name() -> &'static str {
-    match std::env::consts::ARCH {
+#[cfg(target_os = "windows")]
+fn uv_os_name() -> &'static str {
+    "windows"
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+fn uv_os_name() -> &'static str {
+    "linux"
+}
+
+fn uv_arch_name_for(arch: &str) -> String {
+    match arch {
         "aarch64" => "aarch64",
         "x86_64" => "x86_64",
         "x86" => "x86",
@@ -365,13 +370,18 @@ fn uv_arch_name() -> &'static str {
         "powerpc64" => "powerpc64le",
         other => other,
     }
+    .to_string()
 }
 
-fn uv_libc_matches(entry: &str) -> bool {
-    if cfg!(target_os = "linux") {
-        if crate::install::is_musl() {
+fn uv_arch_name() -> String {
+    uv_arch_name_for(std::env::consts::ARCH)
+}
+
+fn uv_libc_matches_for(entry: &str, os: &str, arch: &str, musl: bool) -> bool {
+    if os == "linux" {
+        if musl {
             entry == "musl"
-        } else if std::env::consts::ARCH == "arm" {
+        } else if arch == "arm" {
             entry == "gnueabihf" || entry == "gnueabi"
         } else {
             entry == "gnu"
@@ -381,11 +391,20 @@ fn uv_libc_matches(entry: &str) -> bool {
     }
 }
 
-fn uv_libc_description() -> &'static str {
-    if cfg!(target_os = "linux") {
-        if crate::install::is_musl() {
+fn uv_libc_matches(entry: &str) -> bool {
+    uv_libc_matches_for(
+        entry,
+        uv_os_name(),
+        std::env::consts::ARCH,
+        crate::install::is_musl(),
+    )
+}
+
+fn uv_libc_description_for(os: &str, arch: &str, musl: bool) -> &'static str {
+    if os == "linux" {
+        if musl {
             "musl"
-        } else if std::env::consts::ARCH == "arm" {
+        } else if arch == "arm" {
             "gnueabihf"
         } else {
             "gnu"
@@ -393,6 +412,14 @@ fn uv_libc_description() -> &'static str {
     } else {
         "none"
     }
+}
+
+fn uv_libc_description() -> &'static str {
+    uv_libc_description_for(
+        uv_os_name(),
+        std::env::consts::ARCH,
+        crate::install::is_musl(),
+    )
 }
 
 fn version_rank(entry: &serde_json::Value, version: &str) -> u64 {
@@ -487,7 +514,7 @@ pub fn resolve_python_download(uv: &Path, version: &str) -> Result<PythonDownloa
     let requested = version.trim().trim_start_matches('v');
     let os = uv_os_name();
     let arch = uv_arch_name();
-    select_python_download(&entries, requested, os, arch, &uv_libc_matches).ok_or_else(|| {
+    select_python_download(&entries, requested, os, &arch, &uv_libc_matches).ok_or_else(|| {
         anyhow!(
             "could not resolve a pinned Python download for {requested} on {os}/{arch}/{}",
             uv_libc_description()
@@ -865,6 +892,297 @@ mod tests {
         security.write(&dist)?;
         let loaded = SecurityManifest::load(&dist)?;
         assert_eq!(loaded, security);
+        fs::remove_dir_all(root).ok();
+        Ok(())
+    }
+
+    fn serve(responses: Vec<Vec<u8>>) -> Result<String, Box<dyn std::error::Error>> {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        let listener = TcpListener::bind("127.0.0.1:0")?;
+        let address = listener.local_addr()?;
+        std::thread::spawn(move || {
+            for body in responses {
+                let Ok((mut stream, _)) = listener.accept() else {
+                    break;
+                };
+                let mut buffer = [0u8; 2048];
+                let _ = stream.read(&mut buffer);
+                let header = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = stream.write_all(header.as_bytes());
+                let _ = stream.write_all(&body);
+            }
+        });
+        Ok(format!("http://{address}"))
+    }
+
+    #[test]
+    fn validates_manifest_fields_and_load_errors() -> Result<(), Box<dyn std::error::Error>> {
+        let root = temp_root("manifest-errors")?;
+        let missing = root.join("missing");
+        assert!(SecurityManifest::load(&missing).is_err());
+        fs::create_dir_all(&missing)?;
+        fs::write(missing.join(SECURITY_MANIFEST), "{not json")?;
+        assert!(SecurityManifest::load(&missing).is_err());
+
+        let valid = SecurityManifest {
+            security: "secure".to_string(),
+            uv: None,
+            python: None,
+        };
+        valid.write(&missing)?;
+        assert_eq!(SecurityManifest::load(&missing)?, valid);
+
+        let invalid_tier = SecurityManifest {
+            security: "paranoid".to_string(),
+            ..valid.clone()
+        };
+        assert!(invalid_tier.validate().is_err());
+
+        let bad_release = SecurityManifest {
+            uv: Some(ArtifactPin {
+                release: "nested/uv.tar.gz".to_string(),
+                sha256: "a".repeat(64),
+                embedded: None,
+            }),
+            ..valid.clone()
+        };
+        assert!(bad_release.validate().is_err());
+
+        let bad_uv_checksum = SecurityManifest {
+            uv: Some(ArtifactPin {
+                release: "uv.tar.gz".to_string(),
+                sha256: "nope".to_string(),
+                embedded: None,
+            }),
+            ..valid.clone()
+        };
+        assert!(bad_uv_checksum.validate().is_err());
+
+        let bad_uv_embedded = SecurityManifest {
+            uv: Some(ArtifactPin {
+                release: "uv.tar.gz".to_string(),
+                sha256: "a".repeat(64),
+                embedded: Some("../uv.tar.gz".to_string()),
+            }),
+            ..valid.clone()
+        };
+        assert!(bad_uv_embedded.validate().is_err());
+
+        let empty_embedded = SecurityManifest {
+            uv: Some(ArtifactPin {
+                release: "uv.tar.gz".to_string(),
+                sha256: "a".repeat(64),
+                embedded: Some(String::new()),
+            }),
+            ..valid.clone()
+        };
+        assert!(empty_embedded.validate().is_err());
+
+        let missing_python_fields = SecurityManifest {
+            python: Some(PythonPin {
+                key: String::new(),
+                url: String::new(),
+                sha256: "c".repeat(64),
+                embedded: None,
+            }),
+            ..valid.clone()
+        };
+        assert!(missing_python_fields.validate().is_err());
+
+        let bad_python_key = SecurityManifest {
+            python: Some(PythonPin {
+                key: "nested/key".to_string(),
+                url: "https://example.test/python.tar.gz".to_string(),
+                sha256: "c".repeat(64),
+                embedded: None,
+            }),
+            ..valid
+        };
+        assert!(bad_python_key.validate().is_err());
+
+        fs::remove_dir_all(root).ok();
+        Ok(())
+    }
+
+    #[test]
+    fn downloads_and_checksum_errors_are_reported() -> Result<(), Box<dyn std::error::Error>> {
+        let root = temp_root("downloads")?;
+        assert_eq!(python_checksum_url("noslash"), "noslash");
+        let malformed = format!("{}  file.tar.gz\n", "g".repeat(64));
+        assert!(parse_checksum_sums(&malformed, "file.tar.gz", "test").is_err());
+        assert!(fetch_sha256_sidecar("http://127.0.0.1:1/checksum").is_err());
+        assert!(fetch_python_checksum("http://127.0.0.1:1/archive.tar.gz").is_err());
+        assert!(download_verified(
+            "http://127.0.0.1:1/archive",
+            &root.join("nested/archive"),
+            &"a".repeat(64)
+        )
+        .is_err());
+
+        let base = serve(vec![Vec::new(), b"abc".to_vec(), b"abc".to_vec()])?;
+        let destination = root.join("empty/file");
+        assert!(
+            download_verified(&format!("{base}/empty"), &destination, &"a".repeat(64)).is_err()
+        );
+        let destination = root.join("mismatch/file");
+        assert!(
+            download_verified(&format!("{base}/mismatch"), &destination, &"0".repeat(64)).is_err()
+        );
+        let destination = root.join("valid/file");
+        fs::create_dir_all(destination.parent().ok_or("missing parent")?)?;
+        fs::write(&destination, b"old")?;
+        let expected = sha256_bytes(b"abc");
+        download_verified(&format!("{base}/valid"), &destination, &expected)?;
+        assert_eq!(fs::read(&destination)?, b"abc");
+
+        warn_security_args(Security::Default, &["--insecure".to_string()], "scope");
+        fs::remove_dir_all(root).ok();
+        Ok(())
+    }
+
+    #[test]
+    fn selects_downloads_skipping_unrelated_and_ranked_entries(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let fallback = serde_json::json!({"version": "3.14.7"});
+        assert_eq!(version_rank(&fallback, "3.14.7"), 3_014_007);
+        let entries = vec![
+            serde_json::json!({}),
+            serde_json::json!({
+                "version": "3.14.9", "os": "other", "arch": "aarch64", "libc": "none",
+                "implementation": "cpython", "variant": "default", "key": "x",
+                "url": "https://example.test/other.tar.gz"
+            }),
+            serde_json::json!({
+                "version": "3.14.9", "os": "linux", "arch": "aarch64", "libc": "gnu",
+                "implementation": "pypy", "variant": "default", "key": "x",
+                "url": "https://example.test/pypy.tar.gz"
+            }),
+            serde_json::json!({
+                "version": "3.14.9", "os": "linux", "arch": "aarch64", "libc": "gnu",
+                "implementation": "cpython", "variant": "freethreaded", "key": "x",
+                "url": "https://example.test/free.tar.gz"
+            }),
+            serde_json::json!({
+                "version": "3.14.9", "os": "linux", "arch": "aarch64", "libc": "musl",
+                "implementation": "cpython", "variant": "default", "key": "x",
+                "url": "https://example.test/musl.tar.gz"
+            }),
+            serde_json::json!({
+                "version": "3.14.9", "os": "linux", "arch": "aarch64", "libc": "gnu",
+                "implementation": "cpython", "variant": "default", "key": "x"
+            }),
+            serde_json::json!({
+                "version": "3.14.9", "os": "linux", "arch": "aarch64", "libc": "gnu",
+                "implementation": "cpython", "variant": "default", "key": "x", "url": ""
+            }),
+            serde_json::json!({
+                "version": "3.14.7", "version_parts": {"major": 3, "minor": 14, "patch": 7},
+                "os": "linux", "arch": "aarch64", "libc": "gnu",
+                "implementation": "cpython", "variant": "default",
+                "key": "latest", "url": "https://example.test/latest.tar.gz"
+            }),
+            serde_json::json!({
+                "version": "3.14.6", "version_parts": {"major": 3, "minor": 14, "patch": 6},
+                "os": "linux", "arch": "aarch64", "libc": "gnu",
+                "implementation": "cpython", "variant": "default",
+                "key": "older", "url": "https://example.test/older.tar.gz"
+            }),
+        ];
+        let gnu = |entry: &str| entry == "gnu";
+        let selected = select_python_download(&entries, "3.14", "linux", "aarch64", &gnu)
+            .ok_or("missing selection")?;
+        assert_eq!(selected.key, "latest");
+        assert!(select_python_download(&entries, "3.15", "linux", "aarch64", &gnu).is_none());
+        assert!(select_python_download(&entries, "3.14", "macos", "aarch64", &gnu).is_none());
+        assert_eq!(uv_arch_name_for("aarch64"), "aarch64");
+        assert_eq!(uv_arch_name_for("x86_64"), "x86_64");
+        assert_eq!(uv_arch_name_for("x86"), "x86");
+        assert_eq!(uv_arch_name_for("arm"), "armv7");
+        assert_eq!(uv_arch_name_for("powerpc64"), "powerpc64le");
+        assert_eq!(uv_arch_name_for("riscv64"), "riscv64");
+        assert!(uv_libc_matches_for("none", "macos", "aarch64", false));
+        assert!(uv_libc_matches_for("musl", "linux", "aarch64", true));
+        assert!(uv_libc_matches_for("gnueabihf", "linux", "arm", false));
+        assert!(uv_libc_matches_for("gnueabi", "linux", "arm", false));
+        assert!(uv_libc_matches_for("gnu", "linux", "aarch64", false));
+        assert_eq!(uv_libc_description_for("linux", "aarch64", true), "musl");
+        assert_eq!(uv_libc_description_for("linux", "arm", false), "gnueabihf");
+        assert_eq!(uv_libc_description_for("linux", "aarch64", false), "gnu");
+        assert_eq!(uv_libc_description_for("macos", "aarch64", false), "none");
+        assert!(matches!(
+            uv_libc_description(),
+            "none" | "gnu" | "musl" | "gnueabihf"
+        ));
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn resolve_python_download_reports_uv_failures() -> Result<(), Box<dyn std::error::Error>> {
+        use std::os::unix::fs::PermissionsExt;
+        let root = temp_root("resolve")?;
+        let uv = root.join("uv");
+        fs::write(&uv, "#!/bin/sh\nexit 3\n")?;
+        fs::set_permissions(&uv, fs::Permissions::from_mode(0o755))?;
+        crate::settle_script();
+        assert!(resolve_python_download(&uv, "3.14").is_err());
+        fs::write(&uv, "#!/bin/sh\necho '[]'\n")?;
+        fs::set_permissions(&uv, fs::Permissions::from_mode(0o755))?;
+        crate::settle_script();
+        assert!(resolve_python_download(&uv, "3.14").is_err());
+        fs::remove_dir_all(root).ok();
+        Ok(())
+    }
+
+    #[test]
+    fn scrubs_python_environment_and_writes_atomic_bytes() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let _guard = crate::run::ENV_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let root = temp_root("scrub")?;
+        std::env::set_var("PYTHON_IVALDI_COVERAGE_TEST", "1");
+        scrub_process_python_env();
+        assert!(std::env::var_os("PYTHON_IVALDI_COVERAGE_TEST").is_none());
+        let path = root.join("nested/file.txt");
+        write_bytes_atomic(&path, b"data")?;
+        assert_eq!(fs::read(&path)?, b"data");
+        fs::remove_dir_all(root).ok();
+        Ok(())
+    }
+
+    #[test]
+    fn manifest_pair_and_missing_file_errors() -> Result<(), Box<dyn std::error::Error>> {
+        let root = temp_root("manifest-pair")?;
+        let dist = root.join("dist");
+        fs::create_dir_all(&dist)?;
+        fs::write(dist.join("a.txt"), b"alpha")?;
+        let manifest = write_dist_manifest(&dist)?;
+
+        assert!(DistManifest::load(&root.join("missing")).is_err());
+        fs::write(root.join(DIST_MANIFEST), "{bad")?;
+        assert!(DistManifest::load(&root).is_err());
+
+        let installed = root.join("installed");
+        fs::create_dir_all(&installed)?;
+        fs::copy(dist.join("a.txt"), installed.join("a.txt"))?;
+        assert!(verify_installed_dist(&installed, &dist).is_err());
+
+        fs::copy(dist.join(DIST_MANIFEST), installed.join(DIST_MANIFEST))?;
+        let manifest_path = installed.join(DIST_MANIFEST);
+        let mut changed = fs::read_to_string(&manifest_path)?;
+        changed.push(' ');
+        fs::write(&manifest_path, changed)?;
+        assert!(verify_installed_dist(&installed, &dist).is_err());
+
+        fs::copy(dist.join(DIST_MANIFEST), &manifest_path)?;
+        fs::remove_file(installed.join("a.txt"))?;
+        assert!(verify_installed_dist(&installed, &dist).is_err());
+        assert!(manifest.files.contains_key("a.txt"));
         fs::remove_dir_all(root).ok();
         Ok(())
     }

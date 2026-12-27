@@ -87,7 +87,11 @@ fn version_parts(version: &str) -> (String, String) {
 }
 
 fn venv_site_packages(settings: &Settings, major: &str, minor: &str) -> PathBuf {
-    if cfg!(target_os = "windows") {
+    venv_site_packages_for(settings, major, minor, cfg!(target_os = "windows"))
+}
+
+fn venv_site_packages_for(settings: &Settings, major: &str, minor: &str, windows: bool) -> PathBuf {
+    if windows {
         settings.venv.join("Lib").join("site-packages")
     } else {
         settings
@@ -220,38 +224,51 @@ fn candidate_base_roots(settings: &Settings, major: &str, minor: &str) -> Vec<Pa
     roots
 }
 
+#[cfg(target_os = "windows")]
+fn platform_os() -> &'static str {
+    "windows"
+}
+
+#[cfg(target_os = "macos")]
+fn platform_os() -> &'static str {
+    "macos"
+}
+
+#[cfg(not(any(target_os = "windows", target_os = "macos")))]
+fn platform_os() -> &'static str {
+    "linux"
+}
+
+fn libpython_candidates(root: &Path, major: &str, minor: &str, os: &str) -> Vec<PathBuf> {
+    if os == "windows" {
+        vec![
+            root.join(format!("python{major}{minor}.dll")),
+            root.join(format!("python{major}{minor}t.dll")),
+            root.join("python3.dll"),
+        ]
+    } else if os == "macos" {
+        vec![
+            root.join("lib")
+                .join(format!("libpython{major}.{minor}.dylib")),
+            root.join("lib")
+                .join(format!("libpython{major}.{minor}t.dylib")),
+        ]
+    } else {
+        vec![
+            root.join("lib")
+                .join(format!("libpython{major}.{minor}.so.1.0")),
+            root.join("lib")
+                .join(format!("libpython{major}.{minor}.so")),
+            root.join("lib")
+                .join(format!("libpython{major}.{minor}t.so.1.0")),
+        ]
+    }
+}
+
 fn find_libpython(settings: &Settings, major: &str, minor: &str) -> Result<(PathBuf, PathBuf)> {
     let mut candidates = Vec::new();
     for root in candidate_base_roots(settings, major, minor) {
-        let mut files = Vec::new();
-        if cfg!(target_os = "windows") {
-            files.push(root.join(format!("python{major}{minor}.dll")));
-            files.push(root.join(format!("python{major}{minor}t.dll")));
-            files.push(root.join("python3.dll"));
-        } else if cfg!(target_os = "macos") {
-            files.push(
-                root.join("lib")
-                    .join(format!("libpython{major}.{minor}.dylib")),
-            );
-            files.push(
-                root.join("lib")
-                    .join(format!("libpython{major}.{minor}t.dylib")),
-            );
-        } else {
-            files.push(
-                root.join("lib")
-                    .join(format!("libpython{major}.{minor}.so.1.0")),
-            );
-            files.push(
-                root.join("lib")
-                    .join(format!("libpython{major}.{minor}.so")),
-            );
-            files.push(
-                root.join("lib")
-                    .join(format!("libpython{major}.{minor}t.so.1.0")),
-            );
-        }
-        for file in files {
+        for file in libpython_candidates(&root, major, minor, platform_os()) {
             if file.is_file() {
                 candidates.push((root.clone(), file));
             }
@@ -525,6 +542,9 @@ os.environ["IVALDI_EXIT_CODE"] = str(_ivaldi_exit_code)
 }
 
 #[cfg(test)]
+pub(crate) static ENV_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+#[cfg(test)]
 mod tests {
     use super::*;
     #[cfg(unix)]
@@ -596,6 +616,30 @@ mod tests {
         let python_script = build_python_bootstrap_script(&layout, &script_invocation)?;
         assert!(python_script.contains("sys.executable = \"/launcher\""));
         assert!(python_script.contains("runpy.run_path(_ivaldi_script, run_name=\"__main__\")"));
+        let root = Path::new("/base");
+        assert_eq!(
+            libpython_candidates(root, "3", "14", "windows"),
+            vec![
+                PathBuf::from("/base/python314.dll"),
+                PathBuf::from("/base/python314t.dll"),
+                PathBuf::from("/base/python3.dll"),
+            ]
+        );
+        assert_eq!(
+            libpython_candidates(root, "3", "14", "macos"),
+            vec![
+                PathBuf::from("/base/lib/libpython3.14.dylib"),
+                PathBuf::from("/base/lib/libpython3.14t.dylib"),
+            ]
+        );
+        assert_eq!(
+            libpython_candidates(root, "3", "14", "linux"),
+            vec![
+                PathBuf::from("/base/lib/libpython3.14.so.1.0"),
+                PathBuf::from("/base/lib/libpython3.14.so"),
+                PathBuf::from("/base/lib/libpython3.14t.so.1.0"),
+            ]
+        );
         Ok(())
     }
 
@@ -663,6 +707,7 @@ mod tests {
         let uv = bin.join("uv");
         std::fs::write(&uv, "#!/bin/sh\nexit 7\n")?;
         std::fs::set_permissions(&uv, std::fs::Permissions::from_mode(0o755))?;
+        crate::settle_script();
         let python = venv.join("bin/python");
         std::fs::write(&python, "")?;
         std::fs::write(
@@ -730,6 +775,9 @@ mod tests {
     #[test]
     fn strict_proxy_removes_python_env_vars() -> Result<(), Box<dyn std::error::Error>> {
         use std::os::unix::fs::PermissionsExt;
+        let _guard = super::ENV_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
         let root = std::env::temp_dir().join(format!("ivaldi-run-env-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let bin = root.join("bin");
@@ -744,6 +792,7 @@ mod tests {
             "#!/bin/sh\nif [ -n \"$PYTHONPATH\" ]; then exit 42; fi\nexit 0\n",
         )?;
         std::fs::set_permissions(&uv, std::fs::Permissions::from_mode(0o755))?;
+        crate::settle_script();
         let python = venv.join("bin/python");
         std::fs::write(&python, "")?;
         let config = parse_config(
@@ -793,6 +842,9 @@ mod executor_tests {
 
     #[test]
     fn runs_executor_in_process_with_real_libpython() -> Result<(), Box<dyn std::error::Error>> {
+        let _guard = super::ENV_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
         let Some(managed_python) = find_managed_python() else {
             return Ok(());
         };
@@ -832,7 +884,7 @@ mod executor_tests {
             ),
         )?;
         let config = parse_config(
-            "[app]\nmode = \"executor\"\nentrypoint = \"demo_mod:main\"\n[python]\nversion = \"3.14.5\"\n[darwin]\nlocation = \"app\"\nalias = \"app\"\n[linux]\nlocation = \"app\"\nalias = \"app\"\n[windows]\nlocation = \"app\"\nalias = \"app\"\n",
+            "[app]\nmode = \"executor\"\nsecurity = \"strict\"\nentrypoint = \"demo_mod:main\"\n[python]\nversion = \"3.14.5\"\n[darwin]\nlocation = \"app\"\nalias = \"app\"\n[linux]\nlocation = \"app\"\nalias = \"app\"\n[windows]\nlocation = \"app\"\nalias = \"app\"\n",
         )
         ?;
         let mut settings = crate::paths::set_platform_home(config)?;
@@ -866,6 +918,12 @@ mod executor_tests {
             &executable,
         )?;
         assert_eq!(code, 12);
+        let code = run_executor(
+            &settings,
+            &["-c".to_string(), "raise RuntimeError('boom')".to_string()],
+            &executable,
+        )?;
+        assert_eq!(code, 1);
         let _ = std::fs::remove_dir_all(root);
         Ok(())
     }
@@ -892,6 +950,7 @@ mod coverage_tests {
         let uv = bin.join("uv");
         std::fs::write(&uv, "#!/bin/sh\nexit 3\n")?;
         std::fs::set_permissions(&uv, std::fs::Permissions::from_mode(0o755))?;
+        crate::settle_script();
         let python = venv.join("bin/python");
         std::fs::write(&python, "")?;
         let config = parse_config(
@@ -923,6 +982,26 @@ mod coverage_tests {
         std::fs::write(base.join("lib/libpython3.14.dylib"), "")?;
         #[cfg(target_os = "linux")]
         std::fs::write(base.join("lib/libpython3.14.so.1.0"), "")?;
+        assert_eq!(
+            venv_site_packages_for(&settings, "3", "14", true),
+            settings.venv.join("Lib/site-packages")
+        );
+        let site_packages = settings.venv.join("lib/python3.14/site-packages");
+        std::fs::remove_dir_all(&site_packages)?;
+        let error = run_executor(&settings, &[], &root.join("launcher"))
+            .err()
+            .ok_or("expected missing site-packages error")?
+            .to_string();
+        assert!(error.contains("virtual environment is missing"), "{error}");
+        std::fs::create_dir_all(&site_packages)?;
+        let original_app = settings.app.clone();
+        settings.app = root.join("missing-app");
+        let error = run_executor(&settings, &[], &root.join("missing-launcher"))
+            .err()
+            .ok_or("expected libpython load error")?
+            .to_string();
+        assert!(error.contains("could not load libpython"), "{error}");
+        settings.app = original_app;
         let (found_base, found_lib) = find_libpython(&settings, "3", "14")?;
         assert_eq!(found_base, base);
         assert!(found_lib.is_file());

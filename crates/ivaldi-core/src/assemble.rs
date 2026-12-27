@@ -193,4 +193,42 @@ mod tests {
         fs::remove_dir_all(root).ok();
         Ok(())
     }
+
+    #[test]
+    fn reports_output_errors_and_accepts_empty_metadata() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let root =
+            std::env::temp_dir().join(format!("ivaldi-assemble-errors-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("dist"))?;
+        fs::write(root.join("dist/ivaldi.toml"), "[app]\n")?;
+        let host = root.join("host");
+        fs::write(&host, b"HOST")?;
+        let output = root.join("out/launcher");
+        assemble_launcher(&host, &root.join("dist"), &output, Some(""))?;
+        assert!(output.is_file());
+
+        let file_parent = root.join("file-parent");
+        fs::write(&file_parent, "x")?;
+        assert!(assemble_launcher(
+            &host,
+            &root.join("dist"),
+            &file_parent.join("launcher"),
+            None
+        )
+        .is_err());
+
+        let dir_output = root.join("dir-output");
+        fs::create_dir_all(&dir_output)?;
+        assert!(assemble_launcher(&host, &root.join("dist"), &dir_output, None).is_err());
+
+        let blocked = root.join("blocked");
+        fs::create_dir_all(&blocked)?;
+        let blocked_output = blocked.join("launcher");
+        let temporary = blocked.join(format!(".launcher.tmp-{}", std::process::id()));
+        fs::create_dir_all(&temporary)?;
+        assert!(assemble_launcher(&host, &root.join("dist"), &blocked_output, None).is_err());
+        fs::remove_dir_all(root).ok();
+        Ok(())
+    }
 }

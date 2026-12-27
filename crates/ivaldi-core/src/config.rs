@@ -194,6 +194,10 @@ pub fn load_config(config_file: &Path) -> Result<Config> {
 }
 
 pub fn parse_config(content: &str) -> Result<Config> {
+    parse_config_for(content, current_platform_name())
+}
+
+fn parse_config_for(content: &str, system: &str) -> Result<Config> {
     let raw: RawConfig = toml::from_str(content).context("invalid ivaldi.toml")?;
     if raw.mode.is_some() {
         bail!("mode must be set under [app] (app.mode)");
@@ -233,18 +237,13 @@ pub fn parse_config(content: &str) -> Result<Config> {
             .collect()
     });
 
-    let raw_platform = match current_platform_name() {
+    let raw_platform = match system {
         "Darwin" => raw.darwin,
         "Windows" => raw.windows,
         "Linux" => raw.linux,
         other => bail!("Unsupported platform: {other}"),
     }
-    .ok_or_else(|| {
-        anyhow!(
-            "Missing required Ivaldi platform section for {}",
-            current_platform_name()
-        )
-    })?;
+    .ok_or_else(|| anyhow!("Missing required Ivaldi platform section for {system}"))?;
 
     let location = raw_platform
         .location
@@ -296,14 +295,19 @@ pub fn parse_config(content: &str) -> Result<Config> {
     })
 }
 
+#[cfg(target_os = "macos")]
 pub fn current_platform_name() -> &'static str {
-    if cfg!(target_os = "macos") {
-        "Darwin"
-    } else if cfg!(target_os = "windows") {
-        "Windows"
-    } else {
-        "Linux"
-    }
+    "Darwin"
+}
+
+#[cfg(target_os = "windows")]
+pub fn current_platform_name() -> &'static str {
+    "Windows"
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+pub fn current_platform_name() -> &'static str {
+    "Linux"
 }
 
 pub fn validate_location(location: &str) -> Result<()> {
@@ -391,15 +395,28 @@ mod tests {
 
     #[test]
     fn rejects_unsafe_locations() -> Result<(), Box<dyn std::error::Error>> {
-        let absolute = if cfg!(target_os = "windows") {
-            "C:\\shared"
-        } else {
-            "/shared"
-        };
+        #[cfg(target_os = "windows")]
+        let absolute = "C:\\shared";
+        #[cfg(not(target_os = "windows"))]
+        let absolute = "/shared";
         for location in [".", "../shared", absolute] {
             assert!(validate_location(location).is_err());
         }
         assert!(validate_location("com.example.app").is_ok());
+        Ok(())
+    }
+
+    #[test]
+    fn parses_platform_sections_for_all_systems() -> Result<(), Box<dyn std::error::Error>> {
+        let base = "[app]\nentrypoint = \"pkg:main\"\n[python]\nversion = \"3.14.5\"\n";
+        let windows =
+            format!("{base}[windows]\nlocation = \"App\"\nalias = \"app\"\nadd_to_path = false\n");
+        assert!(parse_config_for(&windows, "Windows").is_ok());
+        let linux =
+            format!("{base}[linux]\nlocation = \"app\"\nalias = \"app\"\nadd_to_path = false\n");
+        assert!(parse_config_for(&linux, "Linux").is_ok());
+        assert!(parse_config_for(&windows, "Darwin").is_err());
+        assert!(parse_config_for(&linux, "Plan9").is_err());
         Ok(())
     }
 }
@@ -485,16 +502,12 @@ mod more_tests {
         assert!(!AdminMode::False.needs("install"));
         assert!(AdminMode::Install.is_install_only());
         assert!(!AdminMode::False.is_install_only());
-        assert_eq!(
-            current_platform_name(),
-            if cfg!(target_os = "macos") {
-                "Darwin"
-            } else if cfg!(target_os = "windows") {
-                "Windows"
-            } else {
-                "Linux"
-            }
-        );
+        #[cfg(target_os = "macos")]
+        assert_eq!(current_platform_name(), "Darwin");
+        #[cfg(target_os = "windows")]
+        assert_eq!(current_platform_name(), "Windows");
+        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+        assert_eq!(current_platform_name(), "Linux");
         Ok(())
     }
 }

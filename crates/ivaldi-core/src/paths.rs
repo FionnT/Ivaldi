@@ -49,17 +49,30 @@ fn user_home_from_passwd(uid: u32) -> Option<PathBuf> {
     None
 }
 
+#[cfg(target_os = "macos")]
+fn platform_name() -> &'static str {
+    "Darwin"
+}
+
+#[cfg(target_os = "windows")]
+fn platform_name() -> &'static str {
+    "Windows"
+}
+
+#[cfg(target_os = "linux")]
+fn platform_name() -> &'static str {
+    "Linux"
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
+fn platform_name() -> &'static str {
+    "Unsupported"
+}
+
 pub fn set_platform_home(config: Config) -> Result<Settings> {
-    let system = if cfg!(target_os = "macos") {
-        "Darwin"
-    } else if cfg!(target_os = "windows") {
-        "Windows"
-    } else if cfg!(target_os = "linux") {
-        "Linux"
-    } else {
-        "Unsupported"
-    };
-    set_platform_home_for(config, system, &home_dir(), &|key| std::env::var_os(key))
+    set_platform_home_for(config, platform_name(), &home_dir(), &|key| {
+        std::env::var_os(key)
+    })
 }
 
 pub(crate) fn set_platform_home_for(
@@ -205,6 +218,7 @@ mod tests {
             "SHELL" => Some(std::ffi::OsString::from("/bin/zsh")),
             _ => None,
         };
+        assert!(env("OTHER").is_none());
         let darwin = set_platform_home_for(config()?, "Darwin", home, &env)?;
         assert_eq!(darwin.shell, "/bin/zsh");
         assert_eq_suffix(&darwin.app, "Library/Application Support/example.app");
@@ -256,6 +270,10 @@ mod tests {
         {
             assert!(user_home_from_passwd(0).is_some());
             std::env::set_var("SUDO_UID", "1");
+            let _ = home_dir();
+            std::env::set_var("SUDO_UID", "not-a-number");
+            let _ = home_dir();
+            std::env::set_var("SUDO_UID", "999999");
             let _ = home_dir();
             std::env::remove_var("SUDO_UID");
         }

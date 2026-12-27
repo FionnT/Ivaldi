@@ -170,11 +170,10 @@ mod tests {
     #[test]
     fn validates_locations_and_install_markers() -> Result<(), Box<dyn std::error::Error>> {
         assert!(check_application_location("com.example.app").is_ok());
-        let absolute = if cfg!(target_os = "windows") {
-            "C:\\shared"
-        } else {
-            "/shared"
-        };
+        #[cfg(target_os = "windows")]
+        let absolute = "C:\\shared";
+        #[cfg(not(target_os = "windows"))]
+        let absolute = "/shared";
         for location in [".", "../shared", absolute] {
             assert!(check_application_location(location).is_err());
         }
@@ -849,6 +848,13 @@ mod final_coverage_tests {
             &dir.join("out.toml"),
             "url"
         )?);
+        assert!(write_ivaldi_config_json("[1, 2]", &dir.join("bad.toml"), "url").is_err());
+        assert!(check_keys(
+            &toml::Value::String("not-a-table".to_string()),
+            &[],
+            "scope"
+        )
+        .is_ok());
 
         let config = dir.join("config.toml");
         let minimal = "[app]\nentrypoint=\"pkg:main\"\n[python]\nversion=\"3.14\"\n[darwin]\nlocation=\"app\"\nadd_to_path=false\nadmin=true\n[linux]\nlocation=\"app\"\nadd_to_path=false\nadmin=\"true\"\n[windows]\nlocation=\"app\"\nadd_to_path=false\nadmin=\"false\"\n";

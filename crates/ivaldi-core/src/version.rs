@@ -119,6 +119,16 @@ mod tests {
             ("3.4.5".to_string(), false)
         );
 
+        std::fs::write(
+            project.join("pyproject.toml"),
+            "[project]\nname = \"demo\"\n",
+        )?;
+        assert_eq!(
+            resolve_project_version(&project, &dist, "9.9.9")?,
+            ("3.4.5".to_string(), false)
+        );
+        std::fs::remove_file(project.join("pyproject.toml"))?;
+
         std::fs::write(dist.join(".ivaldi-wheel"), "missing.whl")?;
         assert_eq!(
             resolve_project_version(&project, &dist, "9.9.9")?,

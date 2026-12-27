@@ -406,8 +406,14 @@ mod success_tests {
         let stale = cache.join("ivaldi/payloads").join(&hash);
         fs::create_dir_all(&stale)?;
         fs::write(stale.join("stale"), "x")?;
+        let temporary = cache
+            .join("ivaldi/payloads")
+            .join(format!(".{hash}.tmp-{}", std::process::id()));
+        fs::create_dir_all(&temporary)?;
+        fs::write(temporary.join("junk"), "x")?;
         let first = extract_payload_with_cache(&exe, &cache)?;
         assert!(first.join("dist/ivaldi.toml").is_file());
+        assert!(!temporary.exists());
         let second = extract_payload_with_cache(&exe, &cache)?;
         assert_eq!(first, second);
         fs::remove_dir_all(root).ok();
@@ -538,6 +544,37 @@ mod success_tests {
         let fifth = extract_payload_with_cache(&exe, &cache)?;
         assert!(!fifth.join("dist/unexpected.txt").exists());
 
+        // Missing or modified cached manifests invalidate the cache.
+        fs::remove_file(fifth.join("dist/.ivaldi-dist-manifest.json"))?;
+        let sixth = extract_payload_with_cache(&exe, &cache)?;
+        assert!(sixth.join("dist/.ivaldi-dist-manifest.json").is_file());
+        fs::write(sixth.join("dist/.ivaldi-dist-manifest.json"), b"[]")?;
+        let seventh = extract_payload_with_cache(&exe, &cache)?;
+        assert_eq!(
+            fs::read(seventh.join("dist/.ivaldi-dist-manifest.json"))?,
+            manifest_bytes
+        );
+
+        // A manifest whose hash matches the footer but whose JSON is invalid is re-extracted.
+        let invalid_manifest = b"{not json";
+        let invalid_checksum: [u8; 32] = Sha256::digest(invalid_manifest).into();
+        let invalid = launcher_with_entries(
+            &root,
+            &[
+                ("dist/ivaldi.toml", config.as_bytes()),
+                ("dist/.ivaldi-dist-manifest.json", invalid_manifest),
+            ],
+            invalid_checksum,
+        )?;
+        let invalid_cache = root.join("invalid-cache");
+        let first_invalid = extract_payload_with_cache(&invalid, &invalid_cache)?;
+        let second_invalid = extract_payload_with_cache(&invalid, &invalid_cache)?;
+        assert_eq!(first_invalid, second_invalid);
+        assert_eq!(
+            fs::read(second_invalid.join("dist/.ivaldi-dist-manifest.json"))?,
+            invalid_manifest
+        );
+
         // A footer manifest checksum that disagrees with the archive is rejected.
         let wrong = launcher_with_entries(&root, &entries, [9u8; 32])?;
         assert!(extract_payload_with_cache(&wrong, &root.join("wrong-cache")).is_err());
@@ -622,6 +659,19 @@ mod extraction_error_tests {
         let payload = encoder.finish()?;
         let unsafe_exe = launcher_with_payload(&root, &payload)?;
         assert!(extract_payload_with_cache(&unsafe_exe, &root.join("cache2")).is_err());
+
+        let payload = make_payload(&[("dist/ivaldi.toml", b"[app]\n")])?;
+        let digest: [u8; 32] = Sha256::digest(&payload).into();
+        let exe = root.join("missing-manifest");
+        let mut bytes = b"host".to_vec();
+        bytes.extend_from_slice(&payload);
+        bytes.extend_from_slice(&build_footer(payload.len() as u64, &digest, &[7u8; 32]));
+        fs::write(&exe, bytes)?;
+        let error = extract_payload_with_cache(&exe, &root.join("cache3"))
+            .err()
+            .ok_or("expected missing manifest error")?
+            .to_string();
+        assert!(error.contains("does not contain"), "{error}");
         fs::remove_dir_all(root).ok();
         Ok(())
     }

@@ -110,7 +110,11 @@ fn restore_ownership_with(user: &SudoUser, path: &Path) {
 fn restore_ownership_with(_user: &SudoUser, _path: &Path) {}
 
 pub fn restore_sudo_ownership(path: &Path) {
-    if let Some(user) = sudo_user() {
+    restore_sudo_ownership_for(sudo_user(), path);
+}
+
+fn restore_sudo_ownership_for(user: Option<SudoUser>, path: &Path) {
+    if let Some(user) = user {
         restore_ownership_with(&user, path);
     }
 }
@@ -141,7 +145,11 @@ fn claim_root_owned_with(user: &SudoUser, paths: &[&Path]) {
 fn claim_root_owned_with(_user: &SudoUser, _paths: &[&Path]) {}
 
 pub fn claim_root_owned(paths: &[&Path]) {
-    if let Some(user) = sudo_user() {
+    claim_root_owned_for(sudo_user(), paths);
+}
+
+fn claim_root_owned_for(user: Option<SudoUser>, paths: &[&Path]) {
+    if let Some(user) = user {
         claim_root_owned_with(&user, paths);
     }
 }
@@ -183,6 +191,13 @@ mod tests {
         restore_ownership_with(&user, &root);
         claim_root_owned_with(&user, &[root.join("sub/file").as_path()]);
         claim_root_owned_with(&user, &[root.as_path()]);
+        claim_root_owned_with(&user, &[root.join("missing/child").as_path()]);
+        restore_sudo_ownership_for(Some(user.clone()), &root);
+        restore_sudo_ownership_for(None, &root);
+        claim_root_owned_for(Some(user), &[root.join("sub/file").as_path()]);
+        claim_root_owned_for(None, &[root.as_path()]);
+        assert!(chown_no_follow(Path::new("bad\0path"), uid, gid).is_err());
+        assert!(chown_no_follow(&root.join("missing"), uid, gid).is_err());
         std::fs::remove_dir_all(root).ok();
     }
 }
