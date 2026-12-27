@@ -54,12 +54,17 @@ pub fn dependency_wheel_command(
     uv: &str,
     uv_build_args: &[String],
     uvx_build_args: &[String],
+    python_version: Option<&str>,
     requirement: &str,
     dist: &str,
 ) -> Vec<String> {
     let mut command = vec![uv.to_string()];
     command.extend(uv_build_args.iter().cloned());
     command.extend(["tool".to_string(), "run".to_string()]);
+    if let Some(version) = python_version.filter(|value| !value.is_empty()) {
+        command.push("--python".to_string());
+        command.push(version.to_string());
+    }
     command.extend(uvx_build_args.iter().cloned());
     command.extend([
         "--from".to_string(),
@@ -219,6 +224,9 @@ mod tests {
             get_configured_extras(&stage, true)?,
             vec!["reports".to_string(), "server".to_string()]
         );
+        let missing_project = root.join("missing-project");
+        fs::create_dir_all(&missing_project)?;
+        assert!(prepare_build(&missing_project, &stage, &dist).is_err());
         fs::remove_dir_all(root).ok();
         Ok(())
     }
@@ -245,14 +253,25 @@ mod tests {
             "uv",
             &["--native-tls".into()],
             &["--isolated".into()],
+            Some("3.15.3"),
             "req",
             "dist",
         );
         assert_eq!(command[0], "uv");
         assert_eq!(command[1], "--native-tls");
+        let python_flag = command
+            .iter()
+            .position(|arg| arg == "--python")
+            .ok_or("missing --python")?;
+        assert_eq!(
+            command.get(python_flag + 1).map(String::as_str),
+            Some("3.15.3")
+        );
         assert!(command.contains(&"--isolated".to_string()));
         assert!(command.contains(&"req".to_string()));
         assert_eq!(command.last().map(String::as_str), Some("dist"));
+        let without_python = dependency_wheel_command("uv", &[], &[], None, "req", "dist");
+        assert!(!without_python.contains(&"--python".to_string()));
         Ok(())
     }
 
@@ -270,6 +289,16 @@ mod tests {
         assert_eq!(plain, wheel.canonicalize()?.to_string_lossy());
         let extras = wheel_requirement(&wheel, true)?;
         assert!(extras.ends_with("[reports,server]"));
+
+        let no_extras = root.join("plain.whl");
+        let mut archive = zip::ZipWriter::new(fs::File::create(&no_extras)?);
+        archive.start_file("plain.dist-info/METADATA", SimpleFileOptions::default())?;
+        archive.write_all(b"Metadata-Version: 2.5\nName: plain\n")?;
+        archive.finish()?;
+        assert_eq!(
+            wheel_requirement(&no_extras, true)?,
+            no_extras.canonicalize()?.to_string_lossy()
+        );
 
         let ambiguous = root.join("ambiguous.whl");
         let mut archive = zip::ZipWriter::new(fs::File::create(&ambiguous)?);
@@ -307,6 +336,7 @@ mod tests {
             ),
         )?;
         fs::set_permissions(&script, fs::Permissions::from_mode(0o755))?;
+        crate::settle_script();
         let wheel = build_project_wheel(&script, &stage, &dist)?;
         assert_eq!(wheel, "demo-1.0-py3-none-any.whl");
         assert_eq!(fs::read_to_string(dist.join(".ivaldi-wheel"))?, wheel);
@@ -322,13 +352,20 @@ mod tests {
             ),
         )?;
         fs::set_permissions(&empty_script, fs::Permissions::from_mode(0o755))?;
+        crate::settle_script();
         assert!(build_project_wheel(&empty_script, &stage, &empty).is_err());
 
         let failing = root.join("uv-fail");
         fs::write(&failing, "#!/bin/sh\nexit 3\n")?;
         fs::set_permissions(&failing, fs::Permissions::from_mode(0o755))?;
+        crate::settle_script();
         assert!(build_project_wheel(&failing, &stage, &dist).is_err());
         assert!(build_project_wheel(&root.join("missing-uv"), &stage, &dist).is_err());
+        let silent = root.join("uv-silent");
+        fs::write(&silent, "#!/bin/sh\nexit 0\n")?;
+        fs::set_permissions(&silent, fs::Permissions::from_mode(0o755))?;
+        crate::settle_script();
+        assert!(build_project_wheel(&silent, &stage, &root.join("no-wheel")).is_err());
         fs::remove_dir_all(root).ok();
         Ok(())
     }
@@ -345,6 +382,7 @@ mod tests {
 
         let populated = root.join("populated-1.0-py3-none-any.whl");
         let mut archive = zip::ZipWriter::new(fs::File::create(&populated)?);
+        archive.add_directory("populated/dir", SimpleFileOptions::default())?;
         archive.start_file("populated/__init__.py", SimpleFileOptions::default())?;
         archive.write_all(b"x")?;
         archive.finish()?;

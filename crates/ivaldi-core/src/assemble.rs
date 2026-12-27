@@ -5,7 +5,7 @@ use std::fs::{self, File};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
-use crate::payload::PAYLOAD_MAGIC;
+use crate::payload::{build_footer, dist_manifest_checksum};
 
 pub fn assemble_launcher(
     host: &Path,
@@ -24,10 +24,8 @@ pub fn assemble_launcher(
     }
     let payload = create_payload_archive(dist, metadata_json)?;
     let digest = Sha256::digest(&payload);
-    let mut footer = Vec::with_capacity(56);
-    footer.extend_from_slice(&(payload.len() as u64).to_le_bytes());
-    footer.extend_from_slice(&digest);
-    footer.extend_from_slice(PAYLOAD_MAGIC);
+    let manifest_checksum = dist_manifest_checksum(dist)?;
+    let footer = build_footer(payload.len() as u64, &digest.into(), &manifest_checksum);
 
     if let Some(parent) = output.parent() {
         fs::create_dir_all(parent)
@@ -175,8 +173,12 @@ mod tests {
         let bytes = fs::read(&output)?;
         assert!(bytes.starts_with(b"HOST"));
         let info = read_payload_info(&output)?;
-        assert_eq!(info.payload_len as usize, bytes.len() - 4 - 56);
+        assert_eq!(
+            info.payload_len as usize,
+            bytes.len() - 4 - crate::payload::FOOTER_LEN as usize
+        );
         assert_eq!(&bytes[bytes.len() - 16..], PAYLOAD_MAGIC);
+        assert_eq!(info.manifest_checksum, [0u8; 32]);
         assert!(
             assemble_launcher(&root.join("missing"), &root.join("dist"), &output, None).is_err()
         );
@@ -188,6 +190,44 @@ mod tests {
             assemble_launcher(&host, &root.join("dist"), &output, None)?;
         }
         assemble_launcher(&host, &root.join("dist"), &output, None)?;
+        fs::remove_dir_all(root).ok();
+        Ok(())
+    }
+
+    #[test]
+    fn reports_output_errors_and_accepts_empty_metadata() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let root =
+            std::env::temp_dir().join(format!("ivaldi-assemble-errors-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("dist"))?;
+        fs::write(root.join("dist/ivaldi.toml"), "[app]\n")?;
+        let host = root.join("host");
+        fs::write(&host, b"HOST")?;
+        let output = root.join("out/launcher");
+        assemble_launcher(&host, &root.join("dist"), &output, Some(""))?;
+        assert!(output.is_file());
+
+        let file_parent = root.join("file-parent");
+        fs::write(&file_parent, "x")?;
+        assert!(assemble_launcher(
+            &host,
+            &root.join("dist"),
+            &file_parent.join("launcher"),
+            None
+        )
+        .is_err());
+
+        let dir_output = root.join("dir-output");
+        fs::create_dir_all(&dir_output)?;
+        assert!(assemble_launcher(&host, &root.join("dist"), &dir_output, None).is_err());
+
+        let blocked = root.join("blocked");
+        fs::create_dir_all(&blocked)?;
+        let blocked_output = blocked.join("launcher");
+        let temporary = blocked.join(format!(".launcher.tmp-{}", std::process::id()));
+        fs::create_dir_all(&temporary)?;
+        assert!(assemble_launcher(&host, &root.join("dist"), &blocked_output, None).is_err());
         fs::remove_dir_all(root).ok();
         Ok(())
     }

@@ -9,5 +9,13 @@ pub mod metadata;
 pub mod paths;
 pub mod payload;
 pub mod run;
+pub mod security;
 pub mod settings;
 pub mod version;
+
+/// Give forked children time to exec and release inherited write descriptors after tests write
+/// executable scripts, avoiding transient ETXTBSY failures on Linux.
+#[cfg(test)]
+pub(crate) fn settle_script() {
+    std::thread::sleep(std::time::Duration::from_millis(5));
+}

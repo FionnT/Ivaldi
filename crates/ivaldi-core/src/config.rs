@@ -18,6 +18,42 @@ impl Mode {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Security {
+    Default,
+    Install,
+    Runtime,
+}
+
+impl Security {
+    pub fn parse(value: Option<&str>) -> Result<Self> {
+        match value.unwrap_or("default") {
+            "default" => Ok(Self::Default),
+            "install" => Ok(Self::Install),
+            "runtime" => Ok(Self::Runtime),
+            other => {
+                bail!("app.security must be 'default', 'install', or 'runtime', got {other:?}")
+            }
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Default => "default",
+            Self::Install => "install",
+            Self::Runtime => "runtime",
+        }
+    }
+
+    pub fn is_hardened(self) -> bool {
+        !matches!(self, Self::Default)
+    }
+
+    pub fn is_runtime(self) -> bool {
+        matches!(self, Self::Runtime)
+    }
+}
+
 #[derive(Debug, Deserialize)]
 struct RawConfig {
     mode: Option<String>,
@@ -35,6 +71,7 @@ struct RawConfig {
 #[derive(Debug, Deserialize, Default)]
 struct RawApp {
     mode: Option<String>,
+    security: Option<String>,
     version: Option<String>,
     entrypoint: Option<String>,
     build: Option<RawAppBuild>,
@@ -132,6 +169,7 @@ pub struct PlatformConfig {
 #[derive(Debug, Clone)]
 pub struct Config {
     pub mode: Mode,
+    pub security: Security,
     pub app: AppConfig,
     pub python: PythonConfig,
     pub uv: UvConfig,
@@ -158,11 +196,16 @@ pub fn load_config(config_file: &Path) -> Result<Config> {
 }
 
 pub fn parse_config(content: &str) -> Result<Config> {
+    parse_config_for(content, current_platform_name())
+}
+
+fn parse_config_for(content: &str, system: &str) -> Result<Config> {
     let raw: RawConfig = toml::from_str(content).context("invalid ivaldi.toml")?;
     if raw.mode.is_some() {
         bail!("mode must be set under [app] (app.mode)");
     }
     let mode = Mode::parse(raw.app.mode.as_deref())?;
+    let security = Security::parse(raw.app.security.as_deref())?;
     let entrypoint = raw
         .app
         .entrypoint
@@ -196,18 +239,13 @@ pub fn parse_config(content: &str) -> Result<Config> {
             .collect()
     });
 
-    let raw_platform = match current_platform_name() {
+    let raw_platform = match system {
         "Darwin" => raw.darwin,
         "Windows" => raw.windows,
         "Linux" => raw.linux,
         other => bail!("Unsupported platform: {other}"),
     }
-    .ok_or_else(|| {
-        anyhow!(
-            "Missing required Ivaldi platform section for {}",
-            current_platform_name()
-        )
-    })?;
+    .ok_or_else(|| anyhow!("Missing required Ivaldi platform section for {system}"))?;
 
     let location = raw_platform
         .location
@@ -233,6 +271,7 @@ pub fn parse_config(content: &str) -> Result<Config> {
 
     Ok(Config {
         mode,
+        security,
         app: AppConfig {
             version: raw.app.version.unwrap_or_else(|| "0.0.1".to_string()),
             entrypoint,
@@ -258,14 +297,19 @@ pub fn parse_config(content: &str) -> Result<Config> {
     })
 }
 
+#[cfg(target_os = "macos")]
 pub fn current_platform_name() -> &'static str {
-    if cfg!(target_os = "macos") {
-        "Darwin"
-    } else if cfg!(target_os = "windows") {
-        "Windows"
-    } else {
-        "Linux"
-    }
+    "Darwin"
+}
+
+#[cfg(target_os = "windows")]
+pub fn current_platform_name() -> &'static str {
+    "Windows"
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+pub fn current_platform_name() -> &'static str {
+    "Linux"
 }
 
 pub fn validate_location(location: &str) -> Result<()> {
@@ -319,16 +363,62 @@ mod tests {
     }
 
     #[test]
+    fn parses_security_tiers_and_rejects_invalid_values() -> Result<(), Box<dyn std::error::Error>>
+    {
+        assert_eq!(
+            parse_config(&config(None, "pkg:main"))?.security,
+            Security::Default
+        );
+        for (value, expected) in [
+            ("default", Security::Default),
+            ("install", Security::Install),
+            ("runtime", Security::Runtime),
+        ] {
+            let content = config(None, "pkg:main").replace(
+                "entrypoint = \"pkg:main\"",
+                &format!("entrypoint = \"pkg:main\"\nsecurity = \"{value}\""),
+            );
+            let parsed = parse_config(&content)?;
+            assert_eq!(parsed.security, expected);
+            assert_eq!(parsed.security.as_str(), value);
+        }
+        let invalid = config(None, "pkg:main").replace(
+            "entrypoint = \"pkg:main\"",
+            "entrypoint = \"pkg:main\"\nsecurity = \"paranoid\"",
+        );
+        assert!(parse_config(&invalid).is_err());
+        assert!(!Security::Default.is_hardened());
+        assert!(Security::Install.is_hardened());
+        assert!(Security::Runtime.is_hardened());
+        assert!(Security::Runtime.is_runtime());
+        assert!(!Security::Install.is_runtime());
+        Ok(())
+    }
+
+    #[test]
     fn rejects_unsafe_locations() -> Result<(), Box<dyn std::error::Error>> {
-        let absolute = if cfg!(target_os = "windows") {
-            "C:\\shared"
-        } else {
-            "/shared"
-        };
+        #[cfg(target_os = "windows")]
+        let absolute = "C:\\shared";
+        #[cfg(not(target_os = "windows"))]
+        let absolute = "/shared";
         for location in [".", "../shared", absolute] {
             assert!(validate_location(location).is_err());
         }
         assert!(validate_location("com.example.app").is_ok());
+        Ok(())
+    }
+
+    #[test]
+    fn parses_platform_sections_for_all_systems() -> Result<(), Box<dyn std::error::Error>> {
+        let base = "[app]\nentrypoint = \"pkg:main\"\n[python]\nversion = \"3.14.5\"\n";
+        let windows =
+            format!("{base}[windows]\nlocation = \"App\"\nalias = \"app\"\nadd_to_path = false\n");
+        assert!(parse_config_for(&windows, "Windows").is_ok());
+        let linux =
+            format!("{base}[linux]\nlocation = \"app\"\nalias = \"app\"\nadd_to_path = false\n");
+        assert!(parse_config_for(&linux, "Linux").is_ok());
+        assert!(parse_config_for(&windows, "Darwin").is_err());
+        assert!(parse_config_for(&linux, "Plan9").is_err());
         Ok(())
     }
 }
@@ -414,16 +504,12 @@ mod more_tests {
         assert!(!AdminMode::False.needs("install"));
         assert!(AdminMode::Install.is_install_only());
         assert!(!AdminMode::False.is_install_only());
-        assert_eq!(
-            current_platform_name(),
-            if cfg!(target_os = "macos") {
-                "Darwin"
-            } else if cfg!(target_os = "windows") {
-                "Windows"
-            } else {
-                "Linux"
-            }
-        );
+        #[cfg(target_os = "macos")]
+        assert_eq!(current_platform_name(), "Darwin");
+        #[cfg(target_os = "windows")]
+        assert_eq!(current_platform_name(), "Windows");
+        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+        assert_eq!(current_platform_name(), "Linux");
         Ok(())
     }
 }

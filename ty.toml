@@ -54,5 +54,4 @@ strict-generic-narrowing = true
 
 [environment]
 root = ["./"]
-python = "./.venv/bin/python3"
 python-version = "3.15"

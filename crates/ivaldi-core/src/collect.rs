@@ -31,11 +31,11 @@ pub fn collect_relative_paths(
         if matching_includes.is_empty() {
             continue;
         }
-        let Some(most_specific_include) =
-            matching_includes.iter().map(|rule| specificity(rule)).max()
-        else {
-            continue;
-        };
+        let most_specific_include = matching_includes
+            .iter()
+            .map(|rule| specificity(rule))
+            .max()
+            .unwrap_or_default();
 
         let mut matching_exclusions: Vec<&str> = Vec::new();
         let mut candidates: Vec<PathBuf> = vec![relative.clone()];
@@ -197,6 +197,7 @@ mod more_tests {
         assert!(collect_relative_paths(&root, &["pkg/[\\]]*.py".to_string()], &[]).is_ok());
         assert!(collect_relative_paths(&root, &[], &["[z-a]".to_string()]).is_err());
         assert!(glob_to_regex("a?c")?.is_match("abc"));
+        assert!(glob_to_regex("pkg/[abc")?.is_match("pkg/[abc"));
         let _ = collect_relative_paths(&root.join("missing"), &[], &[]);
         std::fs::remove_dir_all(root).ok();
         Ok(())

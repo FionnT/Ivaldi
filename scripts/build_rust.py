@@ -13,7 +13,11 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 def build(host_only: bool = False) -> None:
-    subprocess.run(["cargo", "build", "--release", "--workspace"], cwd=ROOT, check=True)
+    subprocess.run(
+        ["cargo", "build", "--release", "--package", "ivaldi-launcher"],
+        cwd=ROOT,
+        check=True,
+    )
 
     target = ROOT / "target" / "release"
     host_name = "ivaldi-launcher.exe" if platform.system() == "Windows" else "ivaldi-launcher"
@@ -25,6 +29,19 @@ def build(host_only: bool = False) -> None:
     if host_only:
         return
 
+    subprocess.run(
+        [
+            "cargo",
+            "build",
+            "--release",
+            "--package",
+            "ivaldi-python",
+            "--features",
+            "pyo3/extension-module",
+        ],
+        cwd=ROOT,
+        check=True,
+    )
     if platform.system() == "Windows":
         library = target / "_ivaldi.dll"
     elif platform.system() == "Darwin":

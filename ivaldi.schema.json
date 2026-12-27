@@ -75,6 +75,16 @@
           "default": "proxy",
           "description": "Launch mode: 'proxy' spawns the managed Python interpreter, while 'executor' runs the wrapped application in-process inside the compiled launcher."
         },
+        "security": {
+          "type": "string",
+          "enum": [
+            "default",
+            "install",
+            "runtime"
+          ],
+          "default": "default",
+          "description": "Security tier. 'default' keeps current behavior. 'install' pins the UV and Python artifact checksums at build time, rejects insecure TLS flags and scrubs TLS environment overrides, fails closed on checksum problems, and restricts install directories to 0700 with launcher copies not group/world-writable. 'runtime' additionally embeds the UV and Python artifacts in the payload (no install-time downloads for them), hash-pins all dependency installs with uv --require-hashes so every wheel or sdist is verified before use (network allowed unless app.build.include_wheels embeds wheels), verifies the installed runtime (dist, virtual environment, managed Python, and uv) against its manifests on every run, and removes PYTHON* environment variables from the wrapped application. For install/runtime, a partial python.version resolves to the latest matching patch release at build time and python.install_args are not applied. See SECURITY.md for the full comparison."
+        },
         "version": {
           "type": "string",
           "description": "Fallback application version when project or built wheel metadata does not provide one.",

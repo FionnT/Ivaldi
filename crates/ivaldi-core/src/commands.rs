@@ -10,10 +10,11 @@ use crate::build::{
     wheel_requirement,
 };
 use crate::collect::collect_relative_paths;
-use crate::config::{current_platform_name, load_config, validate_location, AdminMode};
+use crate::config::{current_platform_name, load_config, validate_location, AdminMode, Security};
 use crate::install::{install_uv_into, install_with_ownership, is_installed, uninstall};
 use crate::metadata::{parse_windows_version, LauncherMetadata};
 use crate::run::run_proxy;
+use crate::security;
 use crate::settings::{extract_pyproject_config_json, parse_settings_json};
 use crate::version::resolve_project_version;
 
@@ -210,36 +211,36 @@ fn find_uv_in(
     path_env: Option<&std::ffi::OsStr>,
     tools_root: Option<&Path>,
 ) -> Result<PathBuf> {
+    let version = settings_json["uv"]["version"].as_str().unwrap_or("0.14.0");
+    let name = format!("uv{}", crate::install::executable_suffix());
     if let Some(path) = path_env {
-        let name = if cfg!(target_os = "windows") {
-            "uv.exe"
-        } else {
-            "uv"
-        };
         for directory in std::env::split_paths(&path) {
-            let candidate = directory.join(name);
-            if candidate.is_file() {
+            let candidate = directory.join(&name);
+            if candidate.is_file() && uv_version_matches(&candidate, version) {
                 return Ok(candidate);
             }
         }
     }
-    let version = settings_json["uv"]["version"].as_str().unwrap_or("0.14.0");
     if let Some(root) = tools_root {
-        let directory = root.join(".tools").join(version).join("bin");
-        let name = if cfg!(target_os = "windows") {
-            "uv.exe"
-        } else {
-            "uv"
-        };
-        let candidate = directory.join(name);
+        let candidate = root.join(".tools").join(version).join("bin").join(&name);
         if candidate.is_file() {
             return Ok(candidate);
         }
     }
-    bail!("Could not find uv on PATH; install uv or configure Ivaldi build tools")
+    bail!(
+        "Could not find uv {version} on PATH or in the local tool cache; install uv {version} or configure Ivaldi build tools"
+    )
 }
 
 fn validate_launcher(settings_json: &serde_json::Value, project: &Path) -> Result<()> {
+    validate_launcher_for(settings_json, project, cfg!(target_os = "windows"))
+}
+
+fn validate_launcher_for(
+    settings_json: &serde_json::Value,
+    project: &Path,
+    windows: bool,
+) -> Result<()> {
     let launcher = &settings_json["launcher"];
     if let Some(icon) = launcher["icon"].as_str() {
         let icon_path = if Path::new(icon).is_absolute() {
@@ -254,7 +255,7 @@ fn validate_launcher(settings_json: &serde_json::Value, project: &Path) -> Resul
             );
         }
     }
-    if cfg!(target_os = "windows") && launcher["company_name"].as_str().is_some() {
+    if windows && launcher["company_name"].as_str().is_some() {
         settings_json["app"]["version"]
             .as_str()
             .map(parse_windows_version)
@@ -262,6 +263,11 @@ fn validate_launcher(settings_json: &serde_json::Value, project: &Path) -> Resul
     }
     Ok(())
 }
+
+#[cfg(target_os = "windows")]
+const LAUNCHER_HOST_NAME: &str = "ivaldi-launcher.exe";
+#[cfg(not(target_os = "windows"))]
+const LAUNCHER_HOST_NAME: &str = "ivaldi-launcher";
 
 fn find_launcher_host(location: &Path) -> Result<PathBuf> {
     if let Some(configured) = std::env::var_os("IVALDI_LAUNCHER_HOST") {
@@ -274,11 +280,7 @@ fn find_launcher_host(location: &Path) -> Result<PathBuf> {
             path.display()
         );
     }
-    let name = if cfg!(target_os = "windows") {
-        "ivaldi-launcher.exe"
-    } else {
-        "ivaldi-launcher"
-    };
+    let name = LAUNCHER_HOST_NAME;
     let candidates = [
         location.join("_bin").join(name),
         location
@@ -331,6 +333,273 @@ impl Drop for BuildStage {
     }
 }
 
+fn setting_string_array(settings_json: &serde_json::Value, table: &str, key: &str) -> Vec<String> {
+    settings_json[table][key]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|value| value.as_str().map(str::to_string))
+        .collect()
+}
+
+fn security_tier(settings_json: &serde_json::Value) -> Result<Security> {
+    Security::parse(settings_json["app"]["security"].as_str())
+}
+
+/// Normalizes the configured Python version for `uv pip compile --python-version`.
+///
+/// Pass the full configured version (for example `3.15.3`) rather than `major.minor`, so
+/// dependency metadata such as `Requires-Python: >3.15,<3.16` resolves against the pinned
+/// interpreter version.
+fn python_version_for_compile(version: &str) -> Option<String> {
+    let trimmed = version.trim().trim_start_matches('v');
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed.to_string())
+    }
+}
+
+/// Builds the relative requirement line written to the runtime compile input file.
+fn strict_requirement_spec(wheel_name: &str, extras: &[String]) -> String {
+    if extras.is_empty() {
+        format!("./{wheel_name}")
+    } else {
+        format!("./{wheel_name}[{}]", extras.join(","))
+    }
+}
+
+/// Writes the security manifest and, for runtime, embeds the exact pinned archives.
+fn write_security_pins(
+    security: Security,
+    dist: &Path,
+    uv_url: &str,
+    uv_release: &str,
+    uv_sha256: &str,
+    python: &security::PythonDownload,
+    python_sha256: &str,
+) -> Result<()> {
+    let uv_embedded = if security.is_runtime() {
+        let destination = security::artifact_path(dist, uv_release)?;
+        security::download_verified(uv_url, &destination, uv_sha256)?;
+        Some(uv_release.to_string())
+    } else {
+        None
+    };
+    let python_name = security::python_archive_name(&python.url);
+    let python_embedded = if security.is_runtime() {
+        let destination = security::artifact_path(dist, &python_name)?;
+        security::download_verified(&python.url, &destination, python_sha256)?;
+        Some(python_name)
+    } else {
+        None
+    };
+    let manifest = security::SecurityManifest {
+        security: security.as_str().to_string(),
+        uv: Some(security::ArtifactPin {
+            release: uv_release.to_string(),
+            sha256: uv_sha256.to_string(),
+            embedded: uv_embedded,
+        }),
+        python: Some(security::PythonPin {
+            key: python.key.clone(),
+            url: python.url.clone(),
+            sha256: python_sha256.to_string(),
+            embedded: python_embedded,
+        }),
+    };
+    manifest.write(dist)
+}
+
+/// Generates the hash-pinned dependency requirements file for runtime builds.
+fn write_strict_requirements(
+    uv: &Path,
+    dist: &Path,
+    wheel_name: &str,
+    extras: &[String],
+    include_wheels: bool,
+    python_version: Option<&str>,
+) -> Result<()> {
+    let input_name = ".ivaldi-requirements.in";
+    let input = dist.join(input_name);
+    fs::write(
+        &input,
+        format!("{}\n", strict_requirement_spec(wheel_name, extras)),
+    )
+    .with_context(|| format!("could not write {}", input.display()))?;
+    let mut command = Command::new(uv);
+    command
+        .arg("pip")
+        .arg("compile")
+        .arg(input_name)
+        .arg("--generate-hashes");
+    if include_wheels {
+        command.arg("--no-index").arg("--find-links").arg(".");
+    }
+    if let Some(version) = python_version {
+        command.arg("--python-version").arg(version);
+    }
+    command
+        .arg("-o")
+        .arg(security::REQUIREMENTS_FILE)
+        .arg("--no-config")
+        .current_dir(dist);
+    let output = command
+        .output()
+        .with_context(|| format!("could not run {}", uv.display()))?;
+    let _ = fs::remove_file(&input);
+    if !output.status.success() {
+        if !output.stdout.is_empty() {
+            print!("{}", String::from_utf8_lossy(&output.stdout));
+        }
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        if !stderr.is_empty() {
+            eprint!("{stderr}");
+        }
+        bail!(
+            "app.security = runtime could not generate hash-pinned requirements: uv pip compile failed - exited with code {:?}",
+            output.status.code().unwrap_or(1)
+        );
+    }
+    Ok(())
+}
+
+fn uv_version_matches(uv: &Path, expected: &str) -> bool {
+    Command::new(uv)
+        .arg("--version")
+        .output()
+        .ok()
+        .filter(|output| output.status.success())
+        .and_then(|output| {
+            String::from_utf8_lossy(&output.stdout)
+                .split_whitespace()
+                .nth(1)
+                .map(str::to_string)
+        })
+        .is_some_and(|version| version.trim_start_matches('v') == expected.trim_start_matches('v'))
+}
+
+/// Returns the UV binary matching the configured `uv.version`.
+///
+/// Pinning Python downloads and compiling runtime requirements needs the configured UV release's
+/// embedded Python metadata; an older ambient `uv` from `PATH` may not know the configured
+/// `python.version`.
+fn configured_uv(settings_json: &serde_json::Value, uv: &Path, location: &Path) -> Result<PathBuf> {
+    let version = settings_json["uv"]["version"].as_str().unwrap_or("0.14.0");
+    if uv_version_matches(uv, version) {
+        return Ok(uv.to_path_buf());
+    }
+    let name = format!("uv{}", crate::install::executable_suffix());
+    let cached = location.join(".tools").join(version).join("bin").join(name);
+    if cached.is_file() {
+        return Ok(cached);
+    }
+    let repo = settings_json["uv"]["repo"]
+        .as_str()
+        .unwrap_or("https://releases.astral.sh/github/uv/releases/download");
+    let install_args = setting_string_array(settings_json, "uv", "install_args");
+    let tools_app = location.join(".tools").join(version);
+    let bin = tools_app.join("bin");
+    let (uv_path, _) =
+        crate::install::install_uv_into(&tools_app, &bin, version, repo, &install_args)?;
+    Ok(uv_path)
+}
+
+/// Applies hardened (`install`/`runtime`) build-time behavior. Default is a no-op.
+fn prepare_security(
+    settings_json: &serde_json::Value,
+    security: Security,
+    uv: &Path,
+    location: &Path,
+    dist: &Path,
+    wheel: &Path,
+) -> Result<()> {
+    if !security.is_hardened() {
+        return Ok(());
+    }
+    let include_wheels = settings_json["app"]["build"]["include_wheels"]
+        .as_bool()
+        .unwrap_or(false);
+    let all_extras = settings_json["app"]["build"]["all_extras"]
+        .as_bool()
+        .unwrap_or(false);
+    let wheel_name = wheel
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or_else(|| anyhow!("invalid wheel file name: {}", wheel.display()))?;
+    security::warn_security_args(
+        security,
+        &setting_string_array(settings_json, "uv", "install_args"),
+        "uv.install_args",
+    );
+    security::warn_security_args(
+        security,
+        &setting_string_array(settings_json, "python", "install_args"),
+        "python.install_args",
+    );
+    security::warn_security_args(
+        security,
+        &setting_string_array(settings_json, "uv", "build_args"),
+        "uv.build_args",
+    );
+    security::warn_security_args(
+        security,
+        &setting_string_array(settings_json, "uvx", "build_args"),
+        "uvx.build_args",
+    );
+
+    let release = crate::install::resolve_release()?;
+    let repo = settings_json["uv"]["repo"]
+        .as_str()
+        .unwrap_or("https://releases.astral.sh/github/uv/releases/download");
+    let uv_version = settings_json["uv"]["version"].as_str().unwrap_or("0.14.0");
+    let uv_url = format!("{repo}/{uv_version}/{release}");
+    let uv_sha256 = security::fetch_sha256_sidecar(&format!("{uv_url}.sha256"))?;
+
+    let python_version = settings_json["python"]["version"]
+        .as_str()
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| {
+            anyhow!(
+                "app.security = {:?} requires python.version",
+                security.as_str()
+            )
+        })?;
+    let pin_uv = configured_uv(settings_json, uv, location)?;
+    let download = security::resolve_python_download(&pin_uv, python_version)?;
+    let python_sha256 = security::fetch_python_checksum(&download.url)?;
+
+    write_security_pins(
+        security,
+        dist,
+        &uv_url,
+        &release,
+        &uv_sha256,
+        &download,
+        &python_sha256,
+    )?;
+
+    if security.is_runtime() {
+        let extras = if all_extras {
+            crate::install::wheel_extras(wheel)?
+        } else {
+            Vec::new()
+        };
+        let compile_version = python_version_for_compile(python_version);
+        write_strict_requirements(
+            &pin_uv,
+            dist,
+            wheel_name,
+            &extras,
+            include_wheels,
+            compile_version.as_deref(),
+        )?;
+        // The integrity manifest is written last, once every artifact is in place.
+        security::write_dist_manifest(dist)?;
+    }
+    Ok(())
+}
+
 fn build_command_with(location: &Path, cwd: &Path, uv_override: Option<&Path>) -> Result<PathBuf> {
     let config_file = find_config_file(cwd)?;
     let project = config_file
@@ -374,24 +643,19 @@ fn build_command_with(location: &Path, cwd: &Path, uv_override: Option<&Path>) -
     let all_extras = settings_json["app"]["build"]["all_extras"]
         .as_bool()
         .unwrap_or(false);
+    let uv_build_args = setting_string_array(&settings_json, "uv", "build_args");
+    let uvx_build_args = setting_string_array(&settings_json, "uvx", "build_args");
     if include_wheels {
         let requirement = wheel_requirement(&wheel, all_extras)?;
-        let uv_build_args: Vec<String> = settings_json["uv"]["build_args"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|value| value.as_str().map(str::to_string))
-            .collect();
-        let uvx_build_args: Vec<String> = settings_json["uvx"]["build_args"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|value| value.as_str().map(str::to_string))
-            .collect();
+        let python_version = settings_json["python"]["version"]
+            .as_str()
+            .filter(|value| !value.is_empty())
+            .ok_or_else(|| anyhow!("Missing required Ivaldi setting: python.version"))?;
         let command = dependency_wheel_command(
             &uv.to_string_lossy(),
             &uv_build_args,
             &uvx_build_args,
+            Some(python_version),
             &requirement,
             &dist.to_string_lossy(),
         );
@@ -407,6 +671,9 @@ fn build_command_with(location: &Path, cwd: &Path, uv_override: Option<&Path>) -
             );
         }
     }
+
+    let security = security_tier(&settings_json)?;
+    prepare_security(&settings_json, security, &uv, location, &dist, &wheel)?;
 
     let host = find_launcher_host(location)?;
     let platform = &settings_json["platform"];
@@ -523,7 +790,11 @@ fn is_admin() -> bool {
 }
 
 fn run_elevated() -> i32 {
-    if cfg!(target_os = "windows") {
+    run_elevated_for(cfg!(target_os = "windows"))
+}
+
+fn run_elevated_for(windows: bool) -> i32 {
+    if windows {
         eprintln!("Administrator privileges are required; rerun this command as an Administrator");
     } else {
         eprintln!("Sudo privileges are required; rerun this command with sudo");
@@ -574,6 +845,8 @@ fn application_command_for(
     } else if !installed {
         install_with_ownership(&mut settings, &bundled, executable)?;
     }
+    // Runtime settings point at the installed copy; the run path verifies it against the bundled payload.
+    settings.dist = settings.app.join("dist");
     if admin.needs("run") && !is_admin() {
         return Ok(run_elevated());
     }
@@ -688,6 +961,7 @@ mod tests {
             let script = root.join("uv");
             fs::write(&script, "#!/bin/sh\nexit 0\n")?;
             fs::set_permissions(&script, fs::Permissions::from_mode(0o755))?;
+            crate::settle_script();
         }
         #[cfg(unix)]
         {
@@ -772,11 +1046,30 @@ mod command_tests {
             ),
         )?;
         fs::set_permissions(&uv, fs::Permissions::from_mode(0o755))?;
+        crate::settle_script();
         let output = build_command_with(&location, &project, Some(&uv))?;
         assert!(output.is_file());
         assert!(output.to_string_lossy().ends_with("demo"));
         assert!(!location.join("stage").exists());
         assert!(location.join("dist/dep-1.0-py3-none-any.whl").is_file());
+        // Default security tier must behave exactly as before: no manifests, no artifacts.
+        assert!(!location.join("dist/.ivaldi-security.json").exists());
+        assert!(!location.join("dist/.ivaldi-dist-manifest.json").exists());
+        assert!(!location.join("dist/.ivaldi-requirements.txt").exists());
+        assert!(!location.join("dist/.ivaldi-artifacts").exists());
+        let absolute_icon = icon.canonicalize()?;
+        let config = fs::read_to_string(project.join("ivaldi.toml"))?.replace(
+            "icon = \"icon.png\"",
+            &format!("icon = \"{}\"", absolute_icon.display()),
+        );
+        fs::write(project.join("ivaldi.toml"), config)?;
+        let cached_uv = location.join(".tools/0.12.3/bin/uv");
+        fs::create_dir_all(cached_uv.parent().ok_or("missing parent")?)?;
+        fs::copy(&uv, &cached_uv)?;
+        fs::set_permissions(&cached_uv, fs::Permissions::from_mode(0o755))?;
+        crate::settle_script();
+        let output = build_command_with(&location, &project, None)?;
+        assert!(output.is_file());
         fs::write(
             &uv,
             format!(
@@ -785,6 +1078,7 @@ mod command_tests {
             ),
         )?;
         fs::set_permissions(&uv, fs::Permissions::from_mode(0o755))?;
+        crate::settle_script();
         assert!(build_command_with(&location, &project, Some(&uv)).is_err());
         fs::remove_dir_all(root).ok();
         Ok(())
@@ -805,6 +1099,7 @@ mod command_tests {
         let uv = settings.uv.clone();
         fs::write(&uv, "#!/bin/sh\nexit 9\n")?;
         fs::set_permissions(&uv, fs::Permissions::from_mode(0o755))?;
+        crate::settle_script();
         assert_eq!(run_command_for(&location, &home, "Darwin", &[])?, 9);
         assert_eq!(
             application_command_for(&location, &[], None, &home, "Darwin")?,
@@ -849,6 +1144,140 @@ mod command_tests {
         fs::remove_dir_all(root).ok();
         Ok(())
     }
+
+    #[cfg(unix)]
+    #[test]
+    fn application_command_strict_detects_installed_tampering(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let root = temp_root("strict-tamper")?;
+        let location = root.join("location");
+        let home = root.join("home");
+        fs::create_dir_all(location.join("dist"))?;
+        fs::write(
+            location.join("dist/ivaldi.toml"),
+            "[app]\nmode = \"proxy\"\nsecurity = \"runtime\"\nentrypoint = \"pkg:main\"\n[python]\nversion = \"3.14.5\"\n[uv]\nversion = \"0.12.3\"\n[darwin]\nlocation = \"cmd-strict\"\nalias = \"cmd\"\nadd_to_path = false\n[linux]\nlocation = \"cmd-strict\"\nalias = \"cmd\"\nadd_to_path = false\n[windows]\nlocation = \"cmd-strict\"\nalias = \"cmd\"\nadd_to_path = false\n",
+        )?;
+        fs::write(location.join("dist/.ivaldi-wheel"), "app.whl")?;
+        fs::write(location.join("dist/app.whl"), b"wheel")?;
+        security::write_dist_manifest(&location.join("dist"))?;
+
+        let settings = runtime_settings_for(&location, &home, "Darwin")?;
+        fs::create_dir_all(settings.app.join("dist"))?;
+        fs::create_dir_all(settings.venv.join("bin"))?;
+        fs::create_dir_all(settings.bin)?;
+        crate::paths::copy_dir_recursive(&location.join("dist"), &settings.app.join("dist"))?;
+        fs::write(settings.app.join(".ivaldi-installed"), "app.whl")?;
+        let uv = settings.uv.clone();
+        fs::write(&uv, "#!/bin/sh\nexit 7\n")?;
+        fs::set_permissions(&uv, fs::Permissions::from_mode(0o755))?;
+        crate::settle_script();
+        fs::write(&settings.python, "")?;
+        security::write_runtime_manifest(&settings.app)?;
+
+        assert_eq!(
+            application_command_for(&location, &[], None, &home, "Darwin")?,
+            7
+        );
+        fs::write(settings.app.join("dist/app.whl"), b"tampered")?;
+        assert!(application_command_for(&location, &[], None, &home, "Darwin").is_err());
+        fs::write(settings.app.join("dist/app.whl"), b"wheel")?;
+        fs::write(&settings.python, b"tampered runtime")?;
+        assert!(application_command_for(&location, &[], None, &home, "Darwin").is_err());
+        fs::remove_dir_all(root).ok();
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn public_commands_install_run_and_uninstall_with_environment_home(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        use sha2::{Digest, Sha256};
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+
+        let root = temp_root("public-runtime")?;
+        let location = root.join("location");
+        let home = root.join("home");
+        fs::create_dir_all(location.join("dist"))?;
+        let script = "if [ \"$1 $2\" = \"python find\" ]; then mkdir -p \"$UV_PYTHON_INSTALL_DIR/cpython-3.14.5/bin\"; touch \"$UV_PYTHON_INSTALL_DIR/cpython-3.14.5/bin/python\"; echo \"$UV_PYTHON_INSTALL_DIR/cpython-3.14.5/bin/python\"; fi\nexit 0";
+        let mut archive = Vec::new();
+        {
+            let encoder =
+                flate2::write::GzEncoder::new(&mut archive, flate2::Compression::default());
+            let mut tar = tar::Builder::new(encoder);
+            for name in ["uv", "uvx"] {
+                let data = format!("#!/bin/sh\n{script}\n").into_bytes();
+                let mut header = tar::Header::new_gnu();
+                header.set_size(data.len() as u64);
+                header.set_mode(0o755);
+                header.set_cksum();
+                tar.append_data(&mut header, format!("top/{name}"), data.as_slice())?;
+            }
+            tar.finish()?;
+        }
+        let digest = format!("{:x}", Sha256::digest(&archive));
+        let listener = TcpListener::bind("127.0.0.1:0")?;
+        let address = listener.local_addr()?;
+        let archive_clone = archive.clone();
+        std::thread::spawn(move || {
+            for _ in 0..4 {
+                let Ok((mut stream, _)) = listener.accept() else {
+                    break;
+                };
+                let mut buffer = [0u8; 4096];
+                let _ = stream.read(&mut buffer);
+                let request = String::from_utf8_lossy(&buffer);
+                let body = if request.contains(".sha256") {
+                    digest.clone().into_bytes()
+                } else {
+                    archive_clone.clone()
+                };
+                let header = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = stream.write_all(header.as_bytes());
+                let _ = stream.write_all(&body);
+            }
+        });
+        fs::write(
+            location.join("dist/ivaldi.toml"),
+            format!(
+                "[app]\nmode = \"proxy\"\nentrypoint = \"pkg:main\"\n[uv]\nversion = \"1.0\"\nrepo = \"http://{address}\"\n[python]\nversion = \"3.14.5\"\n[darwin]\nlocation = \"cmd-public\"\nalias = \"cmd\"\nadd_to_path = false\n[linux]\nlocation = \"cmd-public\"\nalias = \"cmd\"\nadd_to_path = false\n[windows]\nlocation = \"cmd-public\"\nalias = \"cmd\"\nadd_to_path = false\n"
+            ),
+        )?;
+        fs::write(location.join("dist/demo-1.0-py3-none-any.whl"), b"wheel")?;
+        fs::write(
+            location.join("dist/.ivaldi-wheel"),
+            "demo-1.0-py3-none-any.whl",
+        )?;
+
+        let system = crate::config::current_platform_name();
+        let installed = install_command_for(&location, &home, system)?;
+        assert!(installed.join(".ivaldi-installed").is_file());
+        uninstall_command_for(&location, &home, system)?;
+        assert!(!installed.exists());
+
+        let old_home = std::env::var_os("HOME");
+        std::env::set_var("HOME", &home);
+        let outcome = (|| -> Result<(PathBuf, i32, bool), Box<dyn std::error::Error>> {
+            let app = install_command(&location)?;
+            let code = run_command(&location, &[])?;
+            let marker = app.join(".ivaldi-installed").is_file();
+            uninstall_command(&location)?;
+            Ok((app, code, marker))
+        })();
+        match old_home {
+            Some(value) => std::env::set_var("HOME", value),
+            None => std::env::remove_var("HOME"),
+        }
+        let (app, code, marker) = outcome?;
+        assert_eq!(code, 0);
+        assert!(marker);
+        assert!(!app.exists());
+        fs::remove_dir_all(root).ok();
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -867,26 +1296,33 @@ mod extra_command_tests {
         let root = root("uv")?;
         let tools = root.join(".tools/1.0/bin");
         fs::create_dir_all(&tools)?;
-        let uv = tools.join(if cfg!(target_os = "windows") {
-            "uv.exe"
-        } else {
-            "uv"
-        });
+        let uv = tools.join(format!("uv{}", crate::install::executable_suffix()));
         fs::write(&uv, "")?;
         let settings = serde_json::json!({"uv": {"version": "1.0"}});
         assert_eq!(find_uv_in(&settings, None, Some(&root))?, uv);
-        let path = root.join("path");
-        fs::create_dir_all(&path)?;
-        let path_uv = path.join(if cfg!(target_os = "windows") {
-            "uv.exe"
-        } else {
-            "uv"
-        });
-        fs::write(&path_uv, "")?;
-        assert_eq!(
-            find_uv_in(&settings, Some(path.as_os_str()), None)?,
-            path_uv
-        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let path = root.join("path");
+            fs::create_dir_all(&path)?;
+            let path_uv = path.join("uv");
+            // A PATH uv with the wrong version is skipped in favour of the configured cache.
+            fs::write(&path_uv, "#!/bin/sh\necho \"uv 0.9.0\"\n")?;
+            fs::set_permissions(&path_uv, fs::Permissions::from_mode(0o755))?;
+            crate::settle_script();
+            assert_eq!(
+                find_uv_in(&settings, Some(path.as_os_str()), Some(&root))?,
+                uv
+            );
+            // A PATH uv matching the configured version is used.
+            fs::write(&path_uv, "#!/bin/sh\necho \"uv 1.0\"\n")?;
+            fs::set_permissions(&path_uv, fs::Permissions::from_mode(0o755))?;
+            crate::settle_script();
+            assert_eq!(
+                find_uv_in(&settings, Some(path.as_os_str()), None)?,
+                path_uv
+            );
+        }
         assert!(find_uv_in(&settings, None, None).is_err());
         let project = root.join("project");
         fs::create_dir_all(&project)?;
@@ -988,6 +1424,84 @@ mod coverage_tests {
         fs::remove_dir_all(root).ok();
         Ok(())
     }
+
+    #[test]
+    fn covers_setting_arrays_project_names_config_fallback_and_validation(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let root = root("helpers-extra")?;
+        let mixed = serde_json::json!({"uv": {"install_args": [1, "a", true, "b"]}});
+        assert_eq!(
+            setting_string_array(&mixed, "uv", "install_args"),
+            vec!["a".to_string(), "b".to_string()]
+        );
+
+        let project = root.join("___");
+        fs::create_dir_all(&project)?;
+        let stage = root.join("stage");
+        collect_to_stage(&project, &stage, &[], &[])?;
+        let generated = fs::read_to_string(stage.join("pyproject.toml"))?;
+        assert!(
+            generated.contains("name = \"ivaldi-project\""),
+            "{generated}"
+        );
+
+        let with_pyproject = root.join("with-pyproject");
+        fs::create_dir_all(&with_pyproject)?;
+        fs::write(
+            with_pyproject.join("pyproject.toml"),
+            "[project]\nname=\"x\"\n",
+        )?;
+        let stage2 = root.join("stage2");
+        collect_to_stage(
+            &with_pyproject,
+            &stage2,
+            &["pyproject.toml".to_string()],
+            &[],
+        )?;
+        assert!(stage2.join("pyproject.toml").is_file());
+
+        let generated_dir = root.join("generated");
+        fs::create_dir_all(&generated_dir)?;
+        fs::write(
+            generated_dir.join("ivaldi.toml"),
+            "# Generated from [tool.ivaldi] in pyproject.toml\n[app]\nentrypoint=\"pkg:main\"\n",
+        )?;
+        fs::write(
+            generated_dir.join("pyproject.toml"),
+            "[project]\nname=\"x\"\n",
+        )?;
+        assert_eq!(
+            find_config_file(&generated_dir)?,
+            generated_dir.join("ivaldi.toml")
+        );
+
+        let absolute_icon = root.join("absolute.png");
+        fs::write(&absolute_icon, "x")?;
+        let absolute_settings = serde_json::json!({
+            "app": {"version": "1.2.3"},
+            "launcher": {"icon": absolute_icon.to_string_lossy(), "company_name": null}
+        });
+        validate_launcher_for(&absolute_settings, &root, false)?;
+        let missing_absolute = serde_json::json!({
+            "app": {"version": "1.2.3"},
+            "launcher": {"icon": root.join("missing.png").to_string_lossy()}
+        });
+        assert!(validate_launcher_for(&missing_absolute, &root, false).is_err());
+        let windows_settings = serde_json::json!({
+            "app": {"version": "1.2.beta"},
+            "launcher": {"icon": null, "company_name": "Example"}
+        });
+        assert!(validate_launcher_for(&windows_settings, &root, true).is_err());
+        let valid_windows = serde_json::json!({
+            "app": {"version": "1.2.3"},
+            "launcher": {"icon": null, "company_name": "Example"}
+        });
+        validate_launcher_for(&valid_windows, &root, true)?;
+        assert_eq!(run_elevated_for(true), 1);
+        assert_eq!(run_elevated_for(false), 1);
+        fs::remove_dir_all(root).ok();
+        Ok(())
+    }
 }
 
 #[cfg(all(test, unix))]
@@ -1049,6 +1563,571 @@ mod uv_fallback_tests {
         assert!(uv.is_file());
         assert!(uv.to_string_lossy().contains(".tools/1.0/bin"));
         let _ = find_uv(&settings, None);
+        fs::remove_dir_all(root).ok();
+        Ok(())
+    }
+}
+
+#[cfg(all(test, unix))]
+mod security_build_tests {
+    use super::*;
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::os::unix::fs::PermissionsExt;
+
+    fn temp_root(name: &str) -> Result<PathBuf, Box<dyn std::error::Error>> {
+        let root = std::env::temp_dir().join(format!(
+            "ivaldi-security-build-{name}-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root)?;
+        Ok(root)
+    }
+
+    #[cfg(target_arch = "arm")]
+    fn test_uv_arch() -> &'static str {
+        "armv7"
+    }
+
+    #[cfg(target_arch = "powerpc64")]
+    fn test_uv_arch() -> &'static str {
+        "powerpc64le"
+    }
+
+    #[cfg(not(any(target_arch = "arm", target_arch = "powerpc64")))]
+    fn test_uv_arch() -> &'static str {
+        std::env::consts::ARCH
+    }
+
+    #[cfg(all(target_os = "linux", target_arch = "arm"))]
+    fn test_uv_libcs() -> Vec<&'static str> {
+        vec!["gnueabihf", "gnueabi"]
+    }
+
+    #[cfg(all(target_os = "linux", not(target_arch = "arm")))]
+    fn test_uv_libcs() -> Vec<&'static str> {
+        vec!["gnu", "musl"]
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    fn test_uv_libcs() -> Vec<&'static str> {
+        vec!["none"]
+    }
+
+    #[cfg(target_os = "macos")]
+    fn test_os() -> &'static str {
+        "macos"
+    }
+
+    #[cfg(target_os = "windows")]
+    fn test_os() -> &'static str {
+        "windows"
+    }
+
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    fn test_os() -> &'static str {
+        "linux"
+    }
+
+    /// Serves `body` for archive requests, `SHA256SUMS` for Python checksum lookups, and the
+    /// digest for UV `*.sha256` requests.
+    fn serve_artifacts(
+        body: Vec<u8>,
+        requests: usize,
+    ) -> Result<String, Box<dyn std::error::Error>> {
+        let digest = security::sha256_bytes(&body);
+        let listener = TcpListener::bind("127.0.0.1:0")?;
+        let addr = listener.local_addr()?;
+        std::thread::spawn(move || {
+            for _ in 0..requests {
+                let Ok((mut stream, _)) = listener.accept() else {
+                    break;
+                };
+                let mut buffer = [0u8; 8192];
+                let _ = stream.read(&mut buffer);
+                let request = String::from_utf8_lossy(&buffer);
+                let first_line = request.lines().next().unwrap_or_default();
+                let payload = if first_line.contains("SHA256SUMS") {
+                    format!("{digest}  python.tar.gz\n").into_bytes()
+                } else if first_line.contains(".sha256") {
+                    digest.clone().into_bytes()
+                } else {
+                    body.clone()
+                };
+                let header = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    payload.len()
+                );
+                let _ = stream.write_all(header.as_bytes());
+                let _ = stream.write_all(&payload);
+            }
+        });
+        Ok(format!("http://{addr}"))
+    }
+
+    #[test]
+    fn parses_security_tier_from_settings_json() -> Result<(), Box<dyn std::error::Error>> {
+        assert_eq!(
+            security_tier(&serde_json::json!({"app": {}}))?,
+            Security::Default
+        );
+        assert_eq!(
+            security_tier(&serde_json::json!({"app": {"security": "install"}}))?,
+            Security::Install
+        );
+        assert_eq!(
+            security_tier(&serde_json::json!({"app": {"security": "runtime"}}))?,
+            Security::Runtime
+        );
+        assert!(security_tier(&serde_json::json!({"app": {"security": "paranoid"}})).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn formats_strict_requirement_specs_and_python_versions() {
+        assert_eq!(strict_requirement_spec("demo.whl", &[]), "./demo.whl");
+        assert_eq!(
+            strict_requirement_spec("demo.whl", &["server".to_string(), "reports".to_string()]),
+            "./demo.whl[server,reports]"
+        );
+        assert_eq!(
+            python_version_for_compile("3.14.5"),
+            Some("3.14.5".to_string())
+        );
+        assert_eq!(
+            python_version_for_compile("v3.14"),
+            Some("3.14".to_string())
+        );
+        assert_eq!(python_version_for_compile("3"), Some("3".to_string()));
+        assert_eq!(python_version_for_compile(""), None);
+    }
+
+    #[test]
+    fn secure_pins_checksums_without_embedding() -> Result<(), Box<dyn std::error::Error>> {
+        let root = temp_root("install")?;
+        let dist = root.join("dist");
+        fs::create_dir_all(&dist)?;
+        let sha = "a".repeat(64);
+        let download = security::PythonDownload {
+            key: "cpython-3.14.5-macos-aarch64-none".to_string(),
+            url: "https://example.test/python.tar.gz".to_string(),
+        };
+        write_security_pins(
+            Security::Install,
+            &dist,
+            "https://example.test/uv.tar.gz",
+            "uv.tar.gz",
+            &sha,
+            &download,
+            &sha,
+        )?;
+        let manifest = security::SecurityManifest::load(&dist)?;
+        assert_eq!(manifest.security, "install");
+        let uv = manifest.uv.as_ref().ok_or("missing uv pin")?;
+        assert_eq!(uv.sha256, sha);
+        assert!(uv.embedded.is_none());
+        let python = manifest.python.as_ref().ok_or("missing python pin")?;
+        assert_eq!(python.sha256, sha);
+        assert!(python.embedded.is_none());
+        assert!(!dist.join(security::ARTIFACTS_DIR).exists());
+        fs::remove_dir_all(root).ok();
+        Ok(())
+    }
+
+    #[test]
+    fn strict_embeds_archives_and_writes_manifest() -> Result<(), Box<dyn std::error::Error>> {
+        let root = temp_root("runtime")?;
+        let dist = root.join("dist");
+        fs::create_dir_all(&dist)?;
+        let base = serve_artifacts(b"ARTIFACT".to_vec(), 2)?;
+        let sha = security::sha256_bytes(b"ARTIFACT");
+        let download = security::PythonDownload {
+            key: "cpython-3.14.5".to_string(),
+            url: format!("{base}/python.tar.gz"),
+        };
+        write_security_pins(
+            Security::Runtime,
+            &dist,
+            &format!("{base}/uv.tar.gz"),
+            "uv.tar.gz",
+            &sha,
+            &download,
+            &sha,
+        )?;
+        let manifest = security::SecurityManifest::load(&dist)?;
+        assert_eq!(manifest.security, "runtime");
+        let uv = manifest.uv.as_ref().ok_or("missing uv pin")?;
+        assert_eq!(uv.embedded.as_deref(), Some("uv.tar.gz"));
+        let python = manifest.python.as_ref().ok_or("missing python pin")?;
+        assert_eq!(python.embedded.as_deref(), Some("python.tar.gz"));
+        assert_eq!(
+            fs::read(dist.join(security::ARTIFACTS_DIR).join("uv.tar.gz"))?,
+            b"ARTIFACT"
+        );
+        assert_eq!(
+            fs::read(dist.join(security::ARTIFACTS_DIR).join("python.tar.gz"))?,
+            b"ARTIFACT"
+        );
+        let dist_manifest = security::write_dist_manifest(&dist)?;
+        assert!(dist_manifest
+            .files
+            .contains_key(&format!("{}/uv.tar.gz", security::ARTIFACTS_DIR)));
+        fs::remove_dir_all(root).ok();
+        Ok(())
+    }
+
+    #[test]
+    fn strict_requirements_invokes_uv_pip_compile() -> Result<(), Box<dyn std::error::Error>> {
+        let root = temp_root("requirements")?;
+        let dist = root.join("dist");
+        fs::create_dir_all(&dist)?;
+        let args_log = root.join("args.log");
+        let input_log = root.join("input.log");
+        let uv = root.join("uv");
+        fs::write(
+            &uv,
+            format!(
+                "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{}'\ncat \"$3\" > '{}'\nout=\"\"\nwhile [ $# -gt 0 ]; do if [ \"$1\" = \"-o\" ]; then out=\"$2\"; fi; shift; done\nprintf 'demo==1.0.0 --hash=sha256:%s\\n' '{}' > \"$out\"\nexit 0\n",
+                args_log.display(),
+                input_log.display(),
+                "a".repeat(64)
+            ),
+        )?;
+        fs::set_permissions(&uv, fs::Permissions::from_mode(0o755))?;
+        crate::settle_script();
+        write_strict_requirements(
+            &uv,
+            &dist,
+            "demo-1.0.0-py3-none-any.whl",
+            &["server".to_string()],
+            true,
+            Some("3.14"),
+        )?;
+        let args = fs::read_to_string(&args_log)?;
+        for expected in [
+            "compile",
+            "--generate-hashes",
+            "--no-index",
+            "--find-links",
+            "--python-version",
+            "3.14",
+            "--no-config",
+        ] {
+            assert!(args.contains(expected), "missing argument {expected:?}");
+        }
+        assert!(!args.contains("--only-binary"), "{args}");
+        assert_eq!(
+            fs::read_to_string(&input_log)?,
+            "./demo-1.0.0-py3-none-any.whl[server]\n"
+        );
+        assert!(dist.join(security::REQUIREMENTS_FILE).is_file());
+        assert!(!dist.join(".ivaldi-requirements.in").exists());
+
+        let failing = root.join("uv-fail");
+        fs::write(&failing, "#!/bin/sh\nexit 3\n")?;
+        fs::set_permissions(&failing, fs::Permissions::from_mode(0o755))?;
+        crate::settle_script();
+        let generic = write_strict_requirements(&failing, &dist, "demo.whl", &[], false, None)
+            .err()
+            .ok_or("expected compile failure")?
+            .to_string();
+        assert!(
+            generic.contains("could not generate hash-pinned requirements"),
+            "{generic}"
+        );
+        assert!(!dist.join(".ivaldi-requirements.in").exists());
+        fs::remove_dir_all(root).ok();
+        Ok(())
+    }
+
+    #[test]
+    fn secure_build_pins_without_embedding() -> Result<(), Box<dyn std::error::Error>> {
+        let root = temp_root("secure-build")?;
+        let project = root.join("project");
+        let location = root.join("location");
+        fs::create_dir_all(project.join("pkg"))?;
+        fs::write(project.join("pkg/__init__.py"), "x")?;
+        fs::write(
+            project.join("pyproject.toml"),
+            "[build-system]\nrequires=[\"setuptools\"]\nbuild-backend=\"setuptools.build_meta\"\n[project]\nname=\"demo\"\nversion=\"1.0.0\"\n",
+        )?;
+        fs::write(
+            project.join("ivaldi.toml"),
+            "[app]\nmode = \"proxy\"\nentrypoint = \"pkg:main\"\nsecurity = \"install\"\ninclude = [\"pkg/**/*\"]\n[uv]\nversion = \"0.12.3\"\n[python]\nversion = \"3.14.5\"\n[darwin]\nlocation = \"demo\"\nalias = \"demo\"\nadd_to_path = false\n[linux]\nlocation = \"demo\"\nalias = \"demo\"\nadd_to_path = false\n[windows]\nlocation = \"demo\"\nalias = \"demo\"\nadd_to_path = false\n",
+        )?;
+        let host = location.join("_bin/ivaldi-launcher");
+        fs::create_dir_all(host.parent().ok_or("missing parent")?)?;
+        fs::write(&host, b"HOST")?;
+
+        let valid_wheel = root.join("valid.whl");
+        let mut archive = zip::ZipWriter::new(fs::File::create(&valid_wheel)?);
+        archive.start_file("pkg/__init__.py", zip::write::SimpleFileOptions::default())?;
+        archive.write_all(b"x")?;
+        archive.finish()?;
+
+        // Only the UV checksum sidecar and Python SHA256SUMS are fetched for secure.
+        let base = serve_artifacts(b"ARTIFACT".to_vec(), 2)?;
+
+        let os = test_os();
+        let libcs = test_uv_libcs();
+        let entries: Vec<serde_json::Value> = libcs
+            .iter()
+            .map(|libc| {
+                serde_json::json!({
+                    "version": "3.14.5",
+                    "os": os,
+                    "arch": test_uv_arch(),
+                    "libc": libc,
+                    "implementation": "cpython",
+                    "variant": "default",
+                    "key": "cpython-3.14.5",
+                    "url": format!("{base}/python.tar.gz"),
+                })
+            })
+            .collect();
+        let python_file = root.join("python.json");
+        fs::write(&python_file, serde_json::to_string(&entries)?)?;
+
+        let uv = root.join("uv");
+        fs::write(
+            &uv,
+            format!(
+                "#!/bin/sh\ncase \"$1\" in\n  --version)\n    echo \"uv 0.12.3\"\n    ;;\n  build)\n    while [ $# -gt 0 ]; do if [ \"$1\" = \"--out-dir\" ]; then out=\"$2\"; fi; shift; done\n    cp '{}' \"$out/demo-1.0.0-py3-none-any.whl\"\n    ;;\n  python)\n    cat '{}'\n    ;;\nesac\nexit 0\n",
+                valid_wheel.display(),
+                python_file.display(),
+            ),
+        )?;
+        fs::set_permissions(&uv, fs::Permissions::from_mode(0o755))?;
+        crate::settle_script();
+
+        let output = build_command_with(&location, &project, Some(&uv))?;
+        assert!(output.is_file());
+        let dist = location.join("dist");
+        let manifest = security::SecurityManifest::load(&dist)?;
+        assert_eq!(manifest.security, "install");
+        let uv_pin = manifest.uv.as_ref().ok_or("missing uv pin")?;
+        assert!(uv_pin.embedded.is_none());
+        let python_pin = manifest.python.as_ref().ok_or("missing python pin")?;
+        assert!(python_pin.embedded.is_none());
+        assert!(!dist.join(security::ARTIFACTS_DIR).exists());
+        assert!(!dist.join(security::REQUIREMENTS_FILE).exists());
+        assert!(!dist.join(security::DIST_MANIFEST).exists());
+        fs::remove_dir_all(root).ok();
+        Ok(())
+    }
+
+    #[test]
+    fn strict_build_pins_embeds_and_generates_requirements(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let root = temp_root("strict-build")?;
+        let project = root.join("project");
+        let location = root.join("location");
+        fs::create_dir_all(project.join("pkg"))?;
+        fs::write(project.join("pkg/__init__.py"), "x")?;
+        fs::write(
+            project.join("pyproject.toml"),
+            "[build-system]\nrequires=[\"setuptools\"]\nbuild-backend=\"setuptools.build_meta\"\n[project]\nname=\"demo\"\nversion=\"1.0.0\"\n",
+        )?;
+        fs::write(
+            project.join("ivaldi.toml"),
+            "[app]\nmode = \"proxy\"\nentrypoint = \"pkg:main\"\nsecurity = \"runtime\"\ninclude = [\"pkg/**/*\"]\n[app.build]\ninclude_wheels = true\nall_extras = true\n[uv]\nversion = \"0.12.3\"\n[python]\nversion = \"3.14.5\"\n[darwin]\nlocation = \"demo\"\nalias = \"demo\"\nadd_to_path = false\n[linux]\nlocation = \"demo\"\nalias = \"demo\"\nadd_to_path = false\n[windows]\nlocation = \"demo\"\nalias = \"demo\"\nadd_to_path = false\n",
+        )?;
+        let host = location.join("_bin/ivaldi-launcher");
+        fs::create_dir_all(host.parent().ok_or("missing parent")?)?;
+        fs::write(&host, b"HOST")?;
+
+        let valid_wheel = root.join("valid.whl");
+        let mut archive = zip::ZipWriter::new(fs::File::create(&valid_wheel)?);
+        archive.start_file("pkg/__init__.py", zip::write::SimpleFileOptions::default())?;
+        archive.write_all(b"x")?;
+        archive.start_file(
+            "demo-1.0.0.dist-info/METADATA",
+            zip::write::SimpleFileOptions::default(),
+        )?;
+        archive.write_all(b"Metadata-Version: 2.5\nProvides-Extra: reports\n")?;
+        archive.finish()?;
+
+        let base = serve_artifacts(b"ARTIFACT".to_vec(), 6)?;
+        let sha = security::sha256_bytes(b"ARTIFACT");
+
+        let os = test_os();
+        let libcs = test_uv_libcs();
+        let entries: Vec<serde_json::Value> = libcs
+            .iter()
+            .map(|libc| {
+                serde_json::json!({
+                    "version": "3.14.5",
+                    "os": os,
+                    "arch": test_uv_arch(),
+                    "libc": libc,
+                    "implementation": "cpython",
+                    "variant": "default",
+                    "key": "cpython-3.14.5",
+                    "url": format!("{base}/python.tar.gz"),
+                })
+            })
+            .collect();
+        let python_file = root.join("python.json");
+        fs::write(&python_file, serde_json::to_string(&entries)?)?;
+
+        let uv = root.join("uv");
+        fs::write(
+            &uv,
+            format!(
+                "#!/bin/sh\ncase \"$1\" in\n  --version)\n    echo \"uv 0.12.3\"\n    ;;\n  build)\n    while [ $# -gt 0 ]; do if [ \"$1\" = \"--out-dir\" ]; then out=\"$2\"; fi; shift; done\n    cp '{}' \"$out/demo-1.0.0-py3-none-any.whl\"\n    ;;\n  python)\n    cat '{}'\n    ;;\n  pip)\n    out=\"\"\n    while [ $# -gt 0 ]; do if [ \"$1\" = \"-o\" ]; then out=\"$2\"; fi; shift; done\n    printf 'demo==1.0.0 --hash=sha256:%s\\n' '{}' > \"$out\"\n    ;;\nesac\nexit 0\n",
+                valid_wheel.display(),
+                python_file.display(),
+                sha
+            ),
+        )?;
+        fs::set_permissions(&uv, fs::Permissions::from_mode(0o755))?;
+        crate::settle_script();
+
+        let output = build_command_with(&location, &project, Some(&uv))?;
+        assert!(output.is_file());
+        let dist = location.join("dist");
+        let manifest = security::SecurityManifest::load(&dist)?;
+        assert_eq!(manifest.security, "runtime");
+        let release = crate::install::resolve_release()?;
+        let uv_pin = manifest.uv.as_ref().ok_or("missing uv pin")?;
+        assert_eq!(uv_pin.release, release);
+        assert_eq!(uv_pin.embedded.as_deref(), Some(release.as_str()));
+        let python_pin = manifest.python.as_ref().ok_or("missing python pin")?;
+        assert_eq!(python_pin.embedded.as_deref(), Some("python.tar.gz"));
+        assert!(dist.join(security::REQUIREMENTS_FILE).is_file());
+        assert!(dist.join(security::DIST_MANIFEST).is_file());
+        assert!(!dist.join(".ivaldi-requirements.in").exists());
+        assert!(dist.join(security::ARTIFACTS_DIR).join(&release).is_file());
+        assert!(dist
+            .join(security::ARTIFACTS_DIR)
+            .join("python.tar.gz")
+            .is_file());
+        fs::remove_dir_all(root).ok();
+        Ok(())
+    }
+
+    #[test]
+    fn write_strict_requirements_reports_write_spawn_and_output_errors(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let root = temp_root("req-errors")?;
+        let dist = root.join("dist");
+        fs::create_dir_all(&dist)?;
+        assert!(write_strict_requirements(
+            Path::new("/nonexistent-uv"),
+            &root.join("missing-dist"),
+            "demo.whl",
+            &[],
+            false,
+            None
+        )
+        .is_err());
+        assert!(write_strict_requirements(
+            &root.join("missing-uv"),
+            &dist,
+            "demo.whl",
+            &[],
+            false,
+            None
+        )
+        .is_err());
+        let noisy = root.join("uv-noisy");
+        fs::write(
+            &noisy,
+            "#!/bin/sh\necho standard-out\necho standard-err >&2\nexit 2\n",
+        )?;
+        fs::set_permissions(&noisy, fs::Permissions::from_mode(0o755))?;
+        crate::settle_script();
+        let error = write_strict_requirements(&noisy, &dist, "demo.whl", &[], false, None)
+            .err()
+            .ok_or("expected compile failure")?
+            .to_string();
+        assert!(error.contains("could not generate hash-pinned requirements"));
+        fs::remove_dir_all(root).ok();
+        Ok(())
+    }
+
+    #[test]
+    fn prepare_security_reports_invalid_wheel_and_missing_python(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let root = temp_root("prepare-errors")?;
+        let dist = root.join("dist");
+        fs::create_dir_all(&dist)?;
+        let wheel = root.join("demo.whl");
+        fs::write(&wheel, b"wheel")?;
+        let settings = serde_json::json!({
+            "app": {"build": {}},
+            "uv": {"version": "1.0"},
+            "python": {}
+        });
+        assert!(prepare_security(
+            &settings,
+            Security::Install,
+            Path::new("/missing-uv"),
+            &root,
+            &dist,
+            Path::new("/")
+        )
+        .is_err());
+
+        let base = serve_artifacts(b"ARTIFACT".to_vec(), 1)?;
+        let settings = serde_json::json!({
+            "app": {"build": {}},
+            "uv": {"version": "1.0", "repo": base},
+            "python": {}
+        });
+        let error = prepare_security(
+            &settings,
+            Security::Install,
+            Path::new("/missing-uv"),
+            &root,
+            &dist,
+            &wheel,
+        )
+        .err()
+        .ok_or("expected missing python.version error")?
+        .to_string();
+        assert!(error.contains("requires python.version"), "{error}");
+        fs::remove_dir_all(root).ok();
+        Ok(())
+    }
+
+    #[test]
+    fn configured_uv_uses_cached_or_downloads_configured_version(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let root = temp_root("configured-uv")?;
+        let location = root.join("location");
+        let wrong = root.join("wrong-uv");
+        fs::write(&wrong, "#!/bin/sh\necho \"uv 0.9.0\"\n")?;
+        fs::set_permissions(&wrong, fs::Permissions::from_mode(0o755))?;
+        crate::settle_script();
+        let settings = serde_json::json!({"uv": {"version": "1.0"}});
+        let cached = location.join(".tools/1.0/bin/uv");
+        fs::create_dir_all(cached.parent().ok_or("missing parent")?)?;
+        fs::write(&cached, b"cached")?;
+        assert_eq!(configured_uv(&settings, &wrong, &location)?, cached);
+        fs::remove_file(&cached)?;
+
+        let mut archive = Vec::new();
+        {
+            let encoder =
+                flate2::write::GzEncoder::new(&mut archive, flate2::Compression::default());
+            let mut tar = tar::Builder::new(encoder);
+            for name in ["uv", "uvx"] {
+                let data = b"#!/bin/sh\nexit 0\n";
+                let mut header = tar::Header::new_gnu();
+                header.set_size(data.len() as u64);
+                header.set_mode(0o755);
+                header.set_cksum();
+                tar.append_data(&mut header, format!("top/{name}"), &data[..])?;
+            }
+            tar.finish()?;
+        }
+        let base = serve_artifacts(archive, 2)?;
+        let settings = serde_json::json!({"uv": {"version": "1.0", "repo": base}});
+        let downloaded = configured_uv(&settings, &wrong, &location)?;
+        assert!(downloaded.is_file());
+        assert!(downloaded.to_string_lossy().contains(".tools/1.0/bin"));
         fs::remove_dir_all(root).ok();
         Ok(())
     }

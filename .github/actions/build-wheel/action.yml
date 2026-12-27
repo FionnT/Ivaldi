@@ -1,0 +1,21 @@
+name: Build Platform Wheel
+description: Build Platform Wheel
+
+runs:
+  using: composite
+  steps:
+    - name: Build platform-tagged wheel
+      shell: bash
+      run: poetry run python scripts/build_wheel.py
+    - name: Smoke-test installed wheel
+      shell: bash
+      run: |
+        python -c "import glob, subprocess, sys; subprocess.run([sys.executable, '-m', 'pip', 'install', '--force-reinstall', *glob.glob('dist/*.whl')], check=True)"
+        python -c "import ivaldi; assert ivaldi.version()"
+    - name: Clean-install build/run smoke test
+      shell: bash
+      run: poetry run python -c "import glob, subprocess, sys; subprocess.run([sys.executable, 'scripts/check_clean_install.py', glob.glob('dist/*.whl')[0]], check=True)"
+    - name: macOS process identity and Security.framework smoke test
+      if: runner.os == 'macOS'
+      shell: bash
+      run: poetry run python scripts/check_macos_keychain.py

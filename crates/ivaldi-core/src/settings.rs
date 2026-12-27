@@ -170,11 +170,10 @@ mod tests {
     #[test]
     fn validates_locations_and_install_markers() -> Result<(), Box<dyn std::error::Error>> {
         assert!(check_application_location("com.example.app").is_ok());
-        let absolute = if cfg!(target_os = "windows") {
-            "C:\\shared"
-        } else {
-            "/shared"
-        };
+        #[cfg(target_os = "windows")]
+        let absolute = "C:\\shared";
+        #[cfg(not(target_os = "windows"))]
+        let absolute = "/shared";
         for location in [".", "../shared", absolute] {
             assert!(check_application_location(location).is_err());
         }
@@ -224,6 +223,7 @@ pub struct AppInstallSettings {
 #[derive(Debug, Serialize)]
 pub struct AppSettings {
     pub mode: String,
+    pub security: String,
     pub version: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub entrypoint: Option<String>,
@@ -340,6 +340,7 @@ pub fn parse_settings_json(config_path: &Path, system: &str) -> Result<String> {
         app,
         &[
             "mode",
+            "security",
             "version",
             "entrypoint",
             "include",
@@ -398,6 +399,10 @@ pub fn parse_settings_json(config_path: &Path, system: &str) -> Result<String> {
     if mode != "proxy" && mode != "executor" {
         bail!("app.mode must be 'proxy' or 'executor'");
     }
+    let security = optional_string(app, "security")?.unwrap_or_else(|| "default".to_string());
+    if !matches!(security.as_str(), "default" | "install" | "runtime") {
+        bail!("app.security must be 'default', 'install', or 'runtime'");
+    }
     let default_exclude = vec![
         "**/__pycache__/**".to_string(),
         ".venv/**/*".to_string(),
@@ -409,6 +414,7 @@ pub fn parse_settings_json(config_path: &Path, system: &str) -> Result<String> {
     ];
     let app_settings = AppSettings {
         mode,
+        security,
         version: optional_string(app, "version")?.unwrap_or_else(|| "0.0.1".to_string()),
         entrypoint: optional_string(app, "entrypoint")?,
         include: string_array(app, "include", Vec::new())?,
@@ -657,6 +663,7 @@ mod parsing_tests {
         let json = parse_settings_json(&path, "darwin")?;
         let value: Value = serde_json::from_str(&json)?;
         assert_eq!(value["app"]["mode"], "executor");
+        assert_eq!(value["app"]["security"], "default");
         assert_eq!(value["app"]["build"]["include_wheels"], true);
         assert_eq!(value["app"]["install"]["compile_bytecode"], true);
         assert_eq!(value["launcher"]["company_name"], "Example");
@@ -703,6 +710,14 @@ mod parsing_tests {
             format!("mode = \"executor\"\n{}", config("")),
             config("").replace("admin = \"install\"", "admin = \"sometimes\""),
             config("").replace("include_wheels = true", "include_wheels = \"yes\""),
+            config("").replace(
+                "mode = \"executor\"",
+                "mode = \"executor\"\nsecurity = \"paranoid\"",
+            ),
+            config("").replace(
+                "mode = \"executor\"",
+                "mode = \"executor\"\nsecurity = true",
+            ),
         ] {
             std::fs::write(&path, content)?;
             assert!(parse_settings_json(&path, "darwin").is_err());
@@ -734,7 +749,18 @@ mod more_parsing_tests {
         std::fs::write(&path, minimal)?;
         let value: Value = serde_json::from_str(&parse_settings_json(&path, "darwin")?)?;
         assert_eq!(value["app"]["mode"], "proxy");
+        assert_eq!(value["app"]["security"], "default");
         assert_eq!(value["app"]["version"], "0.0.1");
+        for tier in ["default", "install", "runtime"] {
+            let tiered = minimal.replace(
+                "entrypoint=\"pkg:main\"",
+                &format!("entrypoint=\"pkg:main\"\nsecurity=\"{tier}\""),
+            );
+            std::fs::write(&path, tiered)?;
+            let parsed: Value = serde_json::from_str(&parse_settings_json(&path, "darwin")?)?;
+            assert_eq!(parsed["app"]["security"], tier);
+        }
+        std::fs::write(&path, minimal)?;
         assert_eq!(value["uv"]["version"], "0.14.0");
         assert_eq!(
             value["uv"]["repo"],
@@ -822,6 +848,13 @@ mod final_coverage_tests {
             &dir.join("out.toml"),
             "url"
         )?);
+        assert!(write_ivaldi_config_json("[1, 2]", &dir.join("bad.toml"), "url").is_err());
+        assert!(check_keys(
+            &toml::Value::String("not-a-table".to_string()),
+            &[],
+            "scope"
+        )
+        .is_ok());
 
         let config = dir.join("config.toml");
         let minimal = "[app]\nentrypoint=\"pkg:main\"\n[python]\nversion=\"3.14\"\n[darwin]\nlocation=\"app\"\nadd_to_path=false\nadmin=true\n[linux]\nlocation=\"app\"\nadd_to_path=false\nadmin=\"true\"\n[windows]\nlocation=\"app\"\nadd_to_path=false\nadmin=\"false\"\n";

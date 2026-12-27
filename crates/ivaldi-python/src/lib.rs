@@ -71,6 +71,7 @@ fn load_config_dict(py: Python<'_>, path: &str) -> PyResult<Py<PyDict>> {
             ivaldi_core::config::Mode::Executor => "executor",
         },
     )?;
+    result.set_item("security", config.security.as_str())?;
     result.set_item("entrypoint", &config.app.entrypoint)?;
     result.set_item("app_version", &config.app.version)?;
     result.set_item("include_wheels", config.app.include_wheels)?;
@@ -176,14 +177,23 @@ fn executable_name(
 }
 
 #[pyfunction]
+#[pyo3(signature = (uv, uv_build_args, uvx_build_args, requirement, dist, python_version = None))]
 fn dependency_wheel_command(
     uv: &str,
     uv_build_args: Vec<String>,
     uvx_build_args: Vec<String>,
     requirement: &str,
     dist: &str,
+    python_version: Option<&str>,
 ) -> Vec<String> {
-    core_dependency_wheel_command(uv, &uv_build_args, &uvx_build_args, requirement, dist)
+    core_dependency_wheel_command(
+        uv,
+        &uv_build_args,
+        &uvx_build_args,
+        python_version,
+        requirement,
+        dist,
+    )
 }
 
 #[pyfunction]
@@ -396,3 +406,315 @@ fn _ivaldi(m: &Bound<'_, PyModule>) -> PyResult<()> {
 
 #[allow(dead_code)]
 fn _unused(_: Result<()>) {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pyo3::types::PyModule;
+    use std::collections::HashMap;
+    use std::fs;
+    use std::path::PathBuf;
+    use std::sync::{Mutex, OnceLock};
+
+    fn test_root() -> PathBuf {
+        std::env::temp_dir().join(format!("ivaldi-python-tests-{}", std::process::id()))
+    }
+
+    fn python_lock() -> &'static Mutex<()> {
+        static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+        LOCK.get_or_init(|| Mutex::new(()))
+    }
+
+    fn setup() -> PathBuf {
+        static INIT: OnceLock<()> = OnceLock::new();
+        INIT.get_or_init(|| {
+            let root = test_root();
+            let _ = fs::remove_dir_all(&root);
+            let home = root.join("home");
+            let _ = fs::create_dir_all(&home);
+            std::env::set_var("HOME", &home);
+            std::env::set_var("USERPROFILE", &home);
+            Python::initialize();
+        });
+        test_root()
+    }
+
+    fn write_config(root: &Path, name: &str, content: &str) -> Result<PathBuf> {
+        let dir = root.join(name);
+        fs::create_dir_all(&dir)?;
+        let path = dir.join("ivaldi.toml");
+        fs::write(&path, content)?;
+        Ok(path)
+    }
+
+    fn config_toml(mode: &str, location: &str) -> String {
+        format!(
+            "[app]\nmode = \"{mode}\"\nentrypoint = \"pkg:main\"\n[python]\nversion = \"3.14.5\"\n[uv]\nversion = \"1.0\"\n[darwin]\nlocation = \"{location}\"\nalias = \"pytestapp\"\n[linux]\nlocation = \"{location}\"\nalias = \"pytestapp\"\n[windows]\nlocation = \"{location}\"\nalias = \"pytestapp\"\n"
+        )
+    }
+
+    #[test]
+    fn reports_admin_names_and_version() {
+        assert_eq!(admin_name(AdminMode::False), "false");
+        assert_eq!(admin_name(AdminMode::True), "true");
+        assert_eq!(admin_name(AdminMode::Install), "install");
+        assert_eq!(admin_name(AdminMode::Run), "run");
+        assert_eq!(version(), env!("CARGO_PKG_VERSION"));
+    }
+
+    #[test]
+    fn wraps_core_functions() -> Result<(), Box<dyn std::error::Error>> {
+        let root = setup();
+        let proxy = write_config(&root, "wrap", &config_toml("proxy", "ivaldi.wrap"))?;
+        let executor = write_config(
+            &root,
+            "wrap-exec",
+            &config_toml("executor", "ivaldi.wrap.exec"),
+        )?;
+        let project = root.join("project");
+        fs::create_dir_all(project.join("pkg"))?;
+        fs::write(project.join("pkg/__init__.py"), "")?;
+        fs::write(
+            project.join("pyproject.toml"),
+            "[project]\nname = \"demo\"\nversion = \"1.0\"\n",
+        )?;
+        let dest = root.join("out.toml");
+
+        let _guard = python_lock().lock()?;
+        Python::attach(|py| -> PyResult<()> {
+            let proxy_dict = load_config_dict(py, proxy.to_str().unwrap_or_default())?;
+            let proxy_dict = proxy_dict.bind(py);
+            assert_eq!(
+                proxy_dict
+                    .get_item("mode")?
+                    .and_then(|value| value.extract::<String>().ok()),
+                Some("proxy".to_string())
+            );
+            let executor_dict = load_config_dict(py, executor.to_str().unwrap_or_default())?;
+            let executor_dict = executor_dict.bind(py);
+            assert_eq!(
+                executor_dict
+                    .get_item("mode")?
+                    .and_then(|value| value.extract::<String>().ok()),
+                Some("executor".to_string())
+            );
+            assert!(load_config_dict(py, "/missing/ivaldi.toml").is_err());
+
+            let paths = platform_paths(py, proxy.to_str().unwrap_or_default())?;
+            let paths = paths.bind(py);
+            assert!(paths.get_item("app")?.is_some());
+            assert!(platform_paths(py, "/missing/ivaldi.toml").is_err());
+            Ok(())
+        })?;
+
+        Python::attach(|_py| -> PyResult<()> {
+            let proxy_str = proxy.to_str().unwrap_or_default();
+            let missing = root.join("missing-dist");
+            assert!(!is_installed(
+                proxy_str,
+                missing.to_str().unwrap_or_default()
+            )?);
+            assert!(is_installed("/missing/ivaldi.toml", "/missing").is_err());
+            assert!(
+                install_runtime(proxy_str, missing.to_str().unwrap_or_default(), None).is_err()
+            );
+            assert!(
+                install_runtime("/missing/ivaldi.toml", "/missing", Some("/bin/true")).is_err()
+            );
+            uninstall(proxy_str)?;
+            assert!(uninstall("/missing/ivaldi.toml").is_err());
+
+            assert_eq!(
+                project_version(project.to_str().unwrap_or_default(), "/missing", "9.9")?,
+                ("1.0".to_string(), false)
+            );
+            assert!(project_version("/missing", "/missing", "1.0").is_ok());
+            let files = collect_files(
+                project.to_str().unwrap_or_default(),
+                vec!["**/*.py".to_string()],
+                vec![],
+            )?;
+            assert!(!files.is_empty());
+            assert!(collect_files("/missing", vec![], vec![]).is_err());
+            let stage = root.join("stage");
+            let dist = root.join("dist");
+            assert!(prepare_build(
+                project.to_str().unwrap_or_default(),
+                stage.to_str().unwrap_or_default(),
+                dist.to_str().unwrap_or_default()
+            )
+            .is_err());
+            assert!(build_project_wheel(
+                "/missing-uv",
+                stage.to_str().unwrap_or_default(),
+                dist.to_str().unwrap_or_default()
+            )
+            .is_err());
+            assert!(configured_extras(stage.to_str().unwrap_or_default(), false).is_ok());
+            assert_eq!(executable_name(Some("alias"), None, "demo", false), "alias");
+            let command = dependency_wheel_command(
+                "uv",
+                vec!["--build".to_string()],
+                vec!["--from".to_string()],
+                "demo",
+                "/tmp/dist",
+                Some("3.14"),
+            );
+            assert!(!command.is_empty());
+            assert!(wheel_requirement("/missing.whl", false).is_ok());
+            assert_eq!(format_toml_value("\"value\"")?, "\"value\"");
+            assert!(format_toml_value("{not json").is_err());
+            assert_eq!(format_toml_key("valid-key"), "valid-key");
+            assert_eq!(format_toml_key("needs quoting"), "\"needs quoting\"");
+            let dirs = platform_directories_json("Linux", "/home/user", "ivaldi", HashMap::new())?;
+            assert!(dirs.contains("ivaldi"));
+            assert!(
+                platform_directories_json("Plan9", "/home/user", "ivaldi", HashMap::new()).is_err()
+            );
+            check_application_location_rs("ivaldi.app")?;
+            assert!(check_application_location_rs("../escape").is_err());
+            assert!(!is_installed_paths_rs(
+                root.join("absent").to_str().unwrap_or_default(),
+                root.join("absent-dist").to_str().unwrap_or_default()
+            ));
+            assert!(!parse_settings_json_rs(proxy_str, "Linux")?.is_empty());
+            assert!(parse_settings_json_rs("/missing/ivaldi.toml", "Linux").is_err());
+            write_ivaldi_config_json_rs(
+                "{\"app\":{\"entrypoint\":\"pkg:main\"}}",
+                dest.to_str().unwrap_or_default(),
+                "https://example.invalid/schema.json",
+            )?;
+            assert!(
+                write_ivaldi_config_json_rs("[]", dest.to_str().unwrap_or_default(), "schema")
+                    .is_err()
+            );
+            assert!(!extract_pyproject_config_json_rs(
+                root.join("absent-pyproject.toml")
+                    .to_str()
+                    .unwrap_or_default(),
+                dest.to_str().unwrap_or_default(),
+                "schema"
+            )?);
+            assert!(assemble_launcher(
+                "/missing-host",
+                "/missing-dist",
+                dest.to_str().unwrap_or_default(),
+                None
+            )
+            .is_err());
+            validate_location("ivaldi.app")?;
+            assert!(validate_location("../escape").is_err());
+            Ok(())
+        })?;
+        Ok(())
+    }
+
+    #[test]
+    fn dispatches_main_and_python_entrypoints() -> Result<(), Box<dyn std::error::Error>> {
+        let root = setup();
+        let location = root.join("app-location");
+        fs::create_dir_all(location.join("dist"))?;
+        fs::write(
+            location.join("dist/ivaldi.toml"),
+            config_toml("proxy", "ivaldi.entry"),
+        )?;
+        let _guard = python_lock().lock()?;
+        Python::attach(|py| -> PyResult<()> {
+            let sys = PyModule::import(py, "sys")?;
+            let modules = sys.getattr("modules")?.cast_into::<PyDict>()?;
+            let module = PyModule::new(py, "ivaldi")?;
+            module.setattr("location", location.to_str().unwrap_or_default())?;
+            modules.set_item("ivaldi", &module)?;
+
+            let location_path = package_location(py)?;
+            assert_eq!(location_path, location);
+            module.delattr("location")?;
+            module.setattr("__file__", "/tmp/fake-ivaldi/__init__.py")?;
+            assert_eq!(package_location(py)?, PathBuf::from("/tmp/fake-ivaldi"));
+            module.setattr("__file__", py.None())?;
+            assert!(package_location(py).is_err());
+            module.delattr("__file__")?;
+            module.setattr("location", location.to_str().unwrap_or_default())?;
+
+            sys.setattr("argv", vec!["ivaldi", "build", "--flag"])?;
+            assert_eq!(arguments_from_sys(py)?, vec!["build", "--flag"]);
+            sys.setattr("argv", vec!["ivaldi", "--help"])?;
+            assert_eq!(main(py, None)?, 0);
+
+            assert_eq!(main(py, Some(vec![]))?, 0);
+            assert_eq!(main(py, Some(vec!["-h".to_string()]))?, 0);
+            assert_eq!(main(py, Some(vec!["--help".to_string()]))?, 0);
+            let system_exit = main(py, Some(vec!["build".to_string(), "extra".to_string()]))
+                .err()
+                .ok_or_else(|| PyRuntimeError::new_err("arguments should be rejected"))?;
+            assert!(system_exit.is_instance_of::<PySystemExit>(py));
+            let unknown = main(py, Some(vec!["unknown".to_string()]))
+                .err()
+                .ok_or_else(|| PyRuntimeError::new_err("unknown command should fail"))?;
+            assert!(unknown.is_instance_of::<PySystemExit>(py));
+            let code = application(py, Some(vec!["--uninstall".to_string()]), None)?;
+            assert_eq!(code.bind(py).extract::<i32>()?, 0);
+
+            module.setattr(
+                "location",
+                root.join("missing-location").to_str().unwrap_or_default(),
+            )?;
+            assert!(main(py, Some(vec!["build".to_string()])).is_err());
+            assert!(main(py, Some(vec!["install".to_string()])).is_err());
+            assert!(main(py, Some(vec!["run".to_string()])).is_err());
+
+            assert!(build(py).is_err());
+            assert!(install(py).is_err());
+            assert!(run(py).is_err());
+            assert!(application(py, Some(vec![]), None).is_err());
+            let executable = pyo3::types::PyString::new(py, "/tmp/launcher")
+                .into_any()
+                .unbind();
+            assert!(application(py, Some(vec![]), Some(executable)).is_err());
+
+            let module_bound = PyModule::new(py, "_ivaldi_test")?;
+            _ivaldi(&module_bound)?;
+            assert!(module_bound.getattr("version").is_ok());
+            modules.del_item("ivaldi")?;
+            Ok(())
+        })?;
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn application_succeeds_with_installed_runtime() -> Result<(), Box<dyn std::error::Error>> {
+        use std::os::unix::fs::PermissionsExt;
+        let root = setup();
+        let location = root.join("app-installed");
+        fs::create_dir_all(location.join("dist"))?;
+        fs::write(
+            location.join("dist/ivaldi.toml"),
+            config_toml("proxy", "ivaldi.installed"),
+        )?;
+        let config = load_config(&location.join("dist/ivaldi.toml"))?;
+        let settings = set_platform_home(config)?;
+        fs::create_dir_all(settings.app.join("bin"))?;
+        fs::write(settings.app.join(".ivaldi-installed"), "")?;
+        let uv = settings.uv;
+        fs::write(&uv, "#!/bin/sh\nexit 3\n")?;
+        fs::set_permissions(&uv, fs::Permissions::from_mode(0o755))?;
+
+        let _guard = python_lock().lock()?;
+        Python::attach(|py| -> PyResult<()> {
+            let sys = PyModule::import(py, "sys")?;
+            let modules = sys.getattr("modules")?.cast_into::<PyDict>()?;
+            let module = PyModule::new(py, "ivaldi")?;
+            module.setattr("location", location.to_str().unwrap_or_default())?;
+            modules.set_item("ivaldi", &module)?;
+            sys.setattr("argv", vec!["ivaldi"])?;
+            let code = application(py, Some(vec![]), None)?;
+            assert_eq!(code.bind(py).extract::<i32>()?, 3);
+            assert_eq!(run(py)?, 3);
+            assert_eq!(main(py, Some(vec!["run".to_string()]))?, 3);
+            modules.del_item("ivaldi")?;
+            Ok(())
+        })?;
+        Ok(())
+    }
+}

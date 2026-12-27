@@ -32,6 +32,7 @@ def test_pyo3_load_config_and_platform_paths(temp_path):
 
     loaded = _ivaldi.load_config_dict(str(config))
     assert loaded["mode"] == "executor"
+    assert loaded["security"] == "default"
     assert loaded["entrypoint"] == "pkg:main"
     assert loaded["python_version"] == "3.14.5"
     assert loaded["uv_version"] == "0.12.3"
@@ -93,8 +94,9 @@ def test_pyo3_assemble_launcher_writes_payload(temp_path):
 
     raw = output.read_bytes()
     assert raw.startswith(b"HOST")
-    payload_len = struct.unpack("<Q", raw[-56:-48])[0]
-    digest = raw[-48:-16]
+    payload_len = struct.unpack("<Q", raw[-88:-80])[0]
+    digest = raw[-80:-48]
+    assert raw[-48:-16] == b"\0" * 32
     assert raw[-16:] == PAYLOAD_MAGIC
     payload = raw[4 : 4 + payload_len]
     assert hashlib.sha256(payload).digest() == digest
@@ -113,3 +115,6 @@ def test_schema_uses_native_launcher_section():
     assert "build_args" not in schema["$defs"]["launcher"]["properties"]
     assert "mode" in schema["$defs"]["app"]["properties"]
     assert "mode" not in schema["properties"]
+    security = schema["$defs"]["app"]["properties"]["security"]
+    assert security["enum"] == ["default", "install", "runtime"]
+    assert security["default"] == "default"

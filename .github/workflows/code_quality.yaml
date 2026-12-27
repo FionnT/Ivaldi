@@ -3,111 +3,85 @@ name: Code Quality and Tests
 on:
   pull_request:
     branches: ["main"]
-  push:
-    branches: ["main"]
   workflow_dispatch:
 
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
-  pre-commit-hooks-checker:
+  pre-commit-hooks:
     name: Code Quality and Formatting
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: rustfmt, clippy
-      - uses: actions/cache@v4
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target
-          key: ${{ runner.os }}-cargo-${{ hashFiles('rust-toolchain.toml', '**/Cargo.lock') }}
-          restore-keys: ${{ runner.os }}-cargo-
-      - uses: cloudposse/github-action-pre-commit@ed9906221c8a4ee1dcb1e665da895998e0f7b396 # v4.1.0
+      - uses: ./.github/actions/setup-toolchain
+      - run: poetry run prek --all-files
 
-  rust:
-    name: Rust Quality and Coverage
+  tests-and-coverage:
+    name: Tests and Coverage
     runs-on: ubuntu-latest
+    needs:
+      - pre-commit-hooks
+    permissions:
+      contents: read
+      pull-requests: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          python-version: "3.15.3"
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: rustfmt, clippy, llvm-tools-preview
-      - uses: actions/cache@v4
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target
-          key: ${{ runner.os }}-cargo-${{ hashFiles('rust-toolchain.toml', '**/Cargo.lock') }}
-          restore-keys: ${{ runner.os }}-cargo-
-      - run: cargo fmt --all -- --check
-      - run: cargo clippy --all-targets --all-features --workspace -- -D warnings
-      - run: cargo test --release --workspace
+      - uses: ./.github/actions/setup-toolchain
 
-  coverage:
-    name: Rust Coverage
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+      - name: Rust Coverage
+        run: cargo llvm-cov --release --all-features --workspace --lcov --output-path lcov.info --fail-under-lines 95
+
+      - name: Build native launcher host and extension
+        run: poetry run python scripts/build_rust.py
+
+      - name: Python Coverage
+        run: poetry run pytest --cov=ivaldi -vvv
+
+      - name: Export Python coverage totals
+        if: github.event_name == 'pull_request'
+        run: poetry run python -m coverage json -o python-coverage.json
+
+      - name: Upload coverage reports for badges
+        if: github.event_name == 'pull_request'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          python-version: "3.15.3"
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: llvm-tools-preview
-      - uses: actions/cache@v4
-        with:
+          name: coverage-reports
           path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-          key: ${{ runner.os }}-cargo-coverage-${{ hashFiles('rust-toolchain.toml', '**/Cargo.lock') }}
-          restore-keys: ${{ runner.os }}-cargo-
-      - uses: actions/cache@v4
+            lcov.info
+            python-coverage.json
+          retention-days: 14
+
+      - name: Python Coverage comment
+        id: coverage_comment
+        if: github.event_name == 'pull_request'
+        uses: py-cov-action/python-coverage-comment-action@a05be3d2e8a6272d3ef5fb2840ab20368bb2eb71 # v4.3
         with:
-          path: |
-            ~/.cache/uv
-            ~/Library/Caches/uv
-            ~/AppData/Local/uv/cache
-          key: ${{ runner.os }}-uv-${{ hashFiles('pyproject.toml', 'poetry.lock') }}
-          restore-keys: ${{ runner.os }}-uv-
-      - name: Install uv and managed Python for executor coverage
+          GITHUB_TOKEN: ${{ github.token }}
+
+      - name: Install lcov
+        if: github.event_name == 'pull_request'
         run: |
-          python -m pip install uv
-          uv python install 3.14.5
-      - name: Enforce Rust line coverage
-        run: python scripts/check_rust_coverage.py --minimum 95
+          sudo apt-get update
+          sudo apt-get install -y lcov
 
-  test:
-    name: Python Tests
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Rust Coverage Comment
+        uses: zgosalvez/github-actions-report-lcov@v7
+        if: github.event_name == 'pull_request'
         with:
-          persist-credentials: true
-      - name: Install poetry
-        run: pipx install poetry
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+          coverage-files: lcov.info
+          title-prefix: "Rust"
+          update-comment: true
+          github-token: ${{ github.token }}
+
+      - name: Store Pull Request comment to be posted
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: steps.coverage_comment.outputs.COMMENT_FILE_WRITTEN == 'true'
         with:
-          python-version: "3.15.3"
-          cache: "poetry"
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: actions/cache@v4
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target
-          key: ${{ runner.os }}-cargo-${{ hashFiles('rust-toolchain.toml', '**/Cargo.lock') }}
-          restore-keys: ${{ runner.os }}-cargo-
-      - run: poetry install --only main,dev
-      - run: python scripts/build_rust.py
-      - run: poetry run pytest -q
+          # Keep in sync with COMMENT_ARTIFACT_NAME / COMMENT_FILENAME defaults
+          name: python-coverage-comment-action
+          path: python-coverage-comment-action.txt

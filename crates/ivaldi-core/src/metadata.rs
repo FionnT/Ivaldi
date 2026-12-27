@@ -319,4 +319,59 @@ mod patch_tests {
         std::fs::remove_dir_all(root).ok();
         Ok(())
     }
+
+    #[test]
+    fn reports_missing_and_malformed_native_images() -> Result<(), Box<dyn std::error::Error>> {
+        let root = std::env::temp_dir().join(format!("ivaldi-meta-errors-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root)?;
+        let metadata = LauncherMetadata {
+            product_name: Some("Demo".to_string()),
+            ..Default::default()
+        };
+        assert!(apply_native_metadata(&root.join("missing"), &metadata).is_err());
+
+        let malformed_macho = root.join("macho");
+        std::fs::write(&malformed_macho, [0xcf, 0xfa, 0xed, 0xfe, 0, 0, 0, 0])?;
+        assert!(apply_native_metadata(&malformed_macho, &metadata).is_err());
+
+        let malformed_elf = root.join("elf");
+        std::fs::write(&malformed_elf, b"\x7fELFnot-an-elf")?;
+        assert!(apply_native_metadata(&malformed_elf, &metadata).is_err());
+
+        let malformed_pe = root.join("pe");
+        std::fs::write(&malformed_pe, b"MZnot-a-pe")?;
+        assert!(apply_native_metadata(&malformed_pe, &metadata).is_err());
+        std::fs::remove_dir_all(root).ok();
+        Ok(())
+    }
+
+    #[test]
+    fn patches_pe_partial_metadata_and_rejects_invalid_icon(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let root = std::env::temp_dir().join(format!("ivaldi-pe-partial-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root)?;
+        let target = root.join("demo.exe");
+        std::fs::copy(fixture("exec_pe64"), &target)?;
+        apply_native_metadata(
+            &target,
+            &LauncherMetadata {
+                company_name: Some("Example".to_string()),
+                ..Default::default()
+            },
+        )?;
+        let bad_icon = root.join("bad.ico");
+        std::fs::write(&bad_icon, b"not an icon")?;
+        assert!(apply_native_metadata(
+            &target,
+            &LauncherMetadata {
+                icon: Some(bad_icon.to_string_lossy().into_owned()),
+                ..Default::default()
+            }
+        )
+        .is_err());
+        std::fs::remove_dir_all(root).ok();
+        Ok(())
+    }
 }

@@ -3,10 +3,11 @@ use flate2::read::GzDecoder;
 use sha2::{Digest, Sha256};
 use std::fs::{self, File};
 use std::io::{Read, Write};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 
 use crate::paths::{ensure_install_directories, Settings};
+use crate::security::{self, SecurityManifest, REQUIREMENTS_FILE};
 
 const UV_INSTALL_MARKER: &str = ".ivaldi-installed";
 const WHEEL_MANIFEST: &str = ".ivaldi-wheel";
@@ -45,13 +46,33 @@ pub fn install_all(
 ) -> Result<()> {
     (|| -> Result<()> {
         ensure_install_directories(settings, bundled_dist, true)?;
+        harden_install_directories(settings)?;
         install_uv(settings)?;
         install_python(settings)?;
         install_project(settings)?;
         install_alias(settings, executable)?;
         mark_installed(settings)?;
+        if settings.config.security.is_runtime() {
+            security::verify_installed_dist(&settings.dist, bundled_dist)?;
+            security::write_runtime_manifest(&settings.app)?;
+        }
         Ok(())
     })()
+}
+
+/// Restrict the install directories to the owner (0700 on unix) for hardened tiers.
+///
+/// The directories are created by [`ensure_install_directories`]; this is invoked immediately
+/// afterwards so the app, bin, uv cache and installed dist are all hardened at rest.
+fn harden_install_directories(settings: &Settings) -> Result<()> {
+    if !settings.config.security.is_hardened() {
+        return Ok(());
+    }
+    security::harden_directory(&settings.app)?;
+    security::harden_directory(&settings.bin)?;
+    security::harden_directory(&settings.uv_cache)?;
+    security::harden_directory(&settings.dist)?;
+    Ok(())
 }
 
 fn absolute_path(path: &Path) -> PathBuf {
@@ -65,6 +86,14 @@ fn absolute_path(path: &Path) -> PathBuf {
 }
 
 pub fn install_uv(settings: &Settings) -> Result<()> {
+    security::validate_security_args(
+        settings.config.security,
+        &settings.config.uv.install_args,
+        "uv.install_args",
+    )?;
+    if settings.config.security.is_hardened() {
+        return install_uv_pinned(settings);
+    }
     install_uv_into(
         &settings.app,
         &settings.bin,
@@ -73,6 +102,83 @@ pub fn install_uv(settings: &Settings) -> Result<()> {
         &settings.config.uv.install_args,
     )
     .map(|_| ())
+}
+
+/// Install UV from the pinned security manifest instead of resolving a release and trusting a
+/// remote `.sha256` sidecar.
+fn install_uv_pinned(settings: &Settings) -> Result<()> {
+    fs::create_dir_all(&settings.app)?;
+    let manifest = SecurityManifest::load(&settings.dist)?;
+    if manifest.security != settings.config.security.as_str() {
+        bail!(
+            "security manifest tier {:?} does not match app.security {:?}",
+            manifest.security,
+            settings.config.security.as_str()
+        );
+    }
+    let pin = manifest.uv.ok_or_else(|| {
+        anyhow!(
+            "app.security = {:?} requires a pinned UV artifact in the security manifest",
+            settings.config.security.as_str()
+        )
+    })?;
+
+    let (archive, remove_after) = if settings.config.security.is_runtime() {
+        let embedded = pin.embedded.as_deref().ok_or_else(|| {
+            anyhow!("app.security = \"runtime\" requires an embedded UV artifact (uv.embedded)")
+        })?;
+        let archive = security::artifact_path(&settings.dist, embedded)?;
+        if !archive.is_file() {
+            bail!("embedded UV artifact is missing: {}", archive.display());
+        }
+        let actual = security::sha256_file(&archive)?;
+        if actual != pin.sha256 {
+            bail!(
+                "embedded UV artifact checksum mismatch for {}: expected {}, got {}",
+                archive.display(),
+                pin.sha256,
+                actual
+            );
+        }
+        (archive, false)
+    } else {
+        let url = format!(
+            "{repo}/{version}/{release}",
+            repo = settings.config.uv.repo,
+            version = settings.config.uv.version,
+            release = pin.release,
+        );
+        let downloaded = download_with_retries(&url, &settings.app, Some(&pin.sha256))?;
+        let destination = settings.app.join(&pin.release);
+        if destination.exists() {
+            fs::remove_file(&destination).ok();
+        }
+        fs::rename(&downloaded, &destination)?;
+        (destination, true)
+    };
+
+    let result = extract_uv_archive(&archive, &settings.bin);
+    if remove_after {
+        fs::remove_file(&archive).ok();
+    }
+    result?;
+
+    let uv = settings.bin.join(format!("uv{}", executable_suffix()));
+    let uvx = settings.bin.join(format!("uvx{}", executable_suffix()));
+    if !uv.is_file() || !uvx.is_file() {
+        bail!("UV archive did not contain the expected executable(s): uv, uvx");
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "windows")]
+pub(crate) fn executable_suffix() -> &'static str {
+    ".exe"
+}
+
+#[cfg(not(target_os = "windows"))]
+pub(crate) fn executable_suffix() -> &'static str {
+    ""
 }
 
 pub fn install_uv_into(
@@ -94,20 +200,15 @@ pub fn install_uv_into(
     fs::rename(&downloaded, &destination)?;
     extract_uv_archive(&destination, bin_dir)?;
     fs::remove_file(&destination).ok();
-    let suffix = if cfg!(target_os = "windows") {
-        ".exe"
-    } else {
-        ""
-    };
-    let uv = bin_dir.join(format!("uv{suffix}"));
-    let uvx = bin_dir.join(format!("uvx{suffix}"));
+    let uv = bin_dir.join(format!("uv{}", executable_suffix()));
+    let uvx = bin_dir.join(format!("uvx{}", executable_suffix()));
     if !uv.is_file() || !uvx.is_file() {
         bail!("UV archive did not contain the expected executable(s): uv, uvx");
     }
     Ok((uv, uvx))
 }
 
-fn resolve_release() -> Result<String> {
+pub fn resolve_release() -> Result<String> {
     resolve_release_for(std::env::consts::OS, std::env::consts::ARCH, is_musl())
 }
 
@@ -154,7 +255,7 @@ fn resolve_release_for(os: &str, arch: &str, musl: bool) -> Result<String> {
     Ok(artifact.to_string())
 }
 
-fn is_musl() -> bool {
+pub(crate) fn is_musl() -> bool {
     Path::new("/etc/alpine-release").exists()
         || ldd_reports_musl(
             std::process::Command::new("ldd")
@@ -324,6 +425,9 @@ fn uv_environment(settings: &Settings) -> Vec<(String, String)> {
         ) {
             continue;
         }
+        if settings.config.security.is_hardened() && security::is_tls_env_var(&key) {
+            continue;
+        }
         env.push((key, value));
     }
     env.push((
@@ -340,6 +444,14 @@ fn uv_environment(settings: &Settings) -> Vec<(String, String)> {
 }
 
 pub fn install_python(settings: &mut Settings) -> Result<()> {
+    security::validate_security_args(
+        settings.config.security,
+        &settings.config.python.install_args,
+        "python.install_args",
+    )?;
+    if settings.config.security.is_hardened() {
+        return install_python_pinned(settings);
+    }
     let env = uv_environment(settings);
     let mut command = Command::new(&settings.uv);
     command
@@ -427,6 +539,199 @@ pub fn install_python(settings: &mut Settings) -> Result<()> {
     Ok(())
 }
 
+/// Install Python from the pinned security manifest instead of resolving a download via `uv`.
+fn install_python_pinned(settings: &mut Settings) -> Result<()> {
+    fs::create_dir_all(&settings.app)?;
+    fs::create_dir_all(&settings.bin)?;
+    let manifest = SecurityManifest::load(&settings.dist)?;
+    if manifest.security != settings.config.security.as_str() {
+        bail!(
+            "security manifest tier {:?} does not match app.security {:?}",
+            manifest.security,
+            settings.config.security.as_str()
+        );
+    }
+    let pin = manifest.python.ok_or_else(|| {
+        anyhow!(
+            "app.security = {:?} requires a pinned Python artifact in the security manifest",
+            settings.config.security.as_str()
+        )
+    })?;
+
+    let (archive, remove_after) = if settings.config.security.is_runtime() {
+        let embedded = pin.embedded.as_deref().ok_or_else(|| {
+            anyhow!(
+                "app.security = \"runtime\" requires an embedded Python artifact (python.embedded)"
+            )
+        })?;
+        let archive = security::artifact_path(&settings.dist, embedded)?;
+        if !archive.is_file() {
+            bail!("embedded Python artifact is missing: {}", archive.display());
+        }
+        let actual = security::sha256_file(&archive)?;
+        if actual != pin.sha256 {
+            bail!(
+                "embedded Python artifact checksum mismatch for {}: expected {}, got {}",
+                archive.display(),
+                pin.sha256,
+                actual
+            );
+        }
+        (archive, false)
+    } else {
+        let downloaded = download_with_retries(&pin.url, &settings.app, Some(&pin.sha256))?;
+        (downloaded, true)
+    };
+
+    let destination = settings.bin.join(&pin.key);
+    if destination.exists() {
+        fs::remove_dir_all(&destination)?;
+    }
+    let result = extract_python_archive(&archive, &destination);
+    if remove_after {
+        fs::remove_file(&archive).ok();
+    }
+    result?;
+
+    let extracted_python = locate_extracted_python(&destination)?;
+
+    if settings.venv.exists() {
+        fs::remove_dir_all(&settings.venv)?;
+    }
+    let env: Vec<(String, String)> = uv_environment(settings)
+        .into_iter()
+        .filter(|(key, _)| key != "UV_MANAGED_PYTHON")
+        .collect();
+    let status = Command::new(&settings.uv)
+        .arg("venv")
+        .arg(
+            settings
+                .venv
+                .canonicalize()
+                .unwrap_or_else(|_| settings.venv.clone()),
+        )
+        .arg("--python")
+        .arg(extracted_python.canonicalize().unwrap_or(extracted_python))
+        .arg("--no-python-downloads")
+        .arg("--no-config")
+        .arg("--cache-dir")
+        .arg(&settings.uv_cache)
+        .env_clear()
+        .envs(env)
+        .status()
+        .context("could not run uv venv")?;
+    if !status.success() {
+        bail!(
+            "Virtual environment creation failed - exited with code {:?}",
+            status.code().unwrap_or(1)
+        );
+    }
+
+    security::harden_directory(&destination)?;
+    security::harden_directory(&settings.venv)?;
+    Ok(())
+}
+
+/// Extract a `python-build-standalone` `.tar.gz` archive, stripping its leading `python/`
+/// component into `destination` and preserving unix permission bits.
+fn extract_python_archive(archive: &Path, destination: &Path) -> Result<()> {
+    fs::create_dir_all(destination)?;
+    let file =
+        File::open(archive).with_context(|| format!("could not read {}", archive.display()))?;
+    let mut tar = tar::Archive::new(GzDecoder::new(file));
+    for entry in tar.entries()? {
+        let mut entry = entry?;
+        let path = entry.path()?.into_owned();
+        if path.is_absolute()
+            || path.components().any(|component| {
+                matches!(
+                    component,
+                    Component::ParentDir | Component::RootDir | Component::Prefix(_)
+                )
+            })
+        {
+            continue;
+        }
+        let mut components = path.components();
+        if components.next().is_none() {
+            continue;
+        }
+        let stripped = components.as_path().to_path_buf();
+        if stripped.as_os_str().is_empty() {
+            continue;
+        }
+        let target = destination.join(&stripped);
+        match entry.header().entry_type() {
+            tar::EntryType::Directory => {
+                fs::create_dir_all(&target)?;
+            }
+            tar::EntryType::Regular => {
+                if let Some(parent) = target.parent() {
+                    fs::create_dir_all(parent)?;
+                }
+                let mut output = File::create(&target)?;
+                std::io::copy(&mut entry, &mut output)?;
+                #[cfg(unix)]
+                if let Ok(mode) = entry.header().mode() {
+                    use std::os::unix::fs::PermissionsExt;
+                    let _ = fs::set_permissions(&target, fs::Permissions::from_mode(mode));
+                }
+            }
+            tar::EntryType::Symlink => {
+                // python-build-standalone links `bin/python3` and `bin/python` to `bin/python3.X`;
+                // recreating them is required to locate the interpreter. Only safe relative
+                // targets are honoured.
+                #[cfg(unix)]
+                if let Ok(Some(link)) = entry.link_name() {
+                    if !link.is_absolute()
+                        && !link.components().any(|component| {
+                            matches!(
+                                component,
+                                Component::ParentDir | Component::RootDir | Component::Prefix(_)
+                            )
+                        })
+                    {
+                        if let Some(parent) = target.parent() {
+                            fs::create_dir_all(parent)?;
+                        }
+                        if target.symlink_metadata().is_ok() {
+                            fs::remove_file(&target).ok();
+                        }
+                        let _ = std::os::unix::fs::symlink(&link, &target);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+/// Locate the interpreter inside an extracted python-build-standalone directory.
+fn locate_extracted_python(destination: &Path) -> Result<PathBuf> {
+    locate_extracted_python_for(destination, cfg!(target_os = "windows"))
+}
+
+fn locate_extracted_python_for(destination: &Path, windows: bool) -> Result<PathBuf> {
+    let candidate = if windows {
+        destination.join("python.exe")
+    } else {
+        let python3 = destination.join("bin").join("python3");
+        if python3.is_file() {
+            python3
+        } else {
+            destination.join("bin").join("python")
+        }
+    };
+    if !candidate.is_file() {
+        bail!(
+            "could not locate the extracted Python interpreter in {}",
+            destination.display()
+        );
+    }
+    Ok(candidate)
+}
+
 fn handle_wheel(settings: &Settings) -> Result<PathBuf> {
     let manifest = settings.dist.join(WHEEL_MANIFEST);
     if manifest.is_file() {
@@ -460,7 +765,7 @@ fn handle_wheel(settings: &Settings) -> Result<PathBuf> {
     }
 }
 
-fn wheel_extras(wheel: &Path) -> Result<Vec<String>> {
+pub fn wheel_extras(wheel: &Path) -> Result<Vec<String>> {
     let file = File::open(wheel)?;
     let mut zip = zip::ZipArchive::new(file)?;
     let mut extras = Vec::new();
@@ -486,6 +791,11 @@ fn wheel_extras(wheel: &Path) -> Result<Vec<String>> {
 }
 
 pub fn install_project(settings: &Settings) -> Result<()> {
+    security::validate_security_args(
+        settings.config.security,
+        &settings.config.uv.install_args,
+        "uv.install_args",
+    )?;
     let wheel = handle_wheel(settings)?;
     let mut requirement = wheel
         .canonicalize()
@@ -498,6 +808,11 @@ pub fn install_project(settings: &Settings) -> Result<()> {
             requirement.push_str(&format!("[{}]", extras.join(",")));
         }
     }
+
+    if settings.config.security.is_runtime() {
+        return install_project_strict(settings);
+    }
+
     let mut command = Command::new(&settings.uv);
     command
         .arg("pip")
@@ -518,6 +833,68 @@ pub fn install_project(settings: &Settings) -> Result<()> {
         .arg(&settings.dist)
         .arg("--directory")
         .arg(&settings.dist);
+    if settings.config.security.is_hardened() {
+        security::scrub_tls_env(&mut command);
+    }
+    let status = command.status().context("could not run uv pip install")?;
+    if !status.success() {
+        bail!(
+            "Project install failed - exited with code {:?}",
+            status.code().unwrap_or(1)
+        );
+    }
+    Ok(())
+}
+
+/// Runtime dependency install: install exclusively from a hashed requirements file.
+///
+/// `--require-hashes` verifies every wheel or sdist against its pinned hash before it is
+/// installed or built. `--directory` (and the working directory) keep relative `./<wheel>`
+/// entries resolvable.
+fn install_project_strict(settings: &Settings) -> Result<()> {
+    let requirements = settings.dist.join(REQUIREMENTS_FILE);
+    if !requirements.is_file() {
+        bail!(
+            "app.security = \"runtime\" requires a hashed requirements file at {}",
+            requirements.display()
+        );
+    }
+    let mut command = Command::new(&settings.uv);
+    command
+        .arg("pip")
+        .arg("install")
+        .arg("-r")
+        .arg(&requirements);
+    // User-configured flags go first so the security-critical flags below always win.
+    let mut arguments: Vec<String> = Vec::new();
+    for flag in &settings.config.uv.install_args {
+        if !arguments.contains(flag) {
+            arguments.push(flag.clone());
+        }
+    }
+    if !arguments
+        .iter()
+        .any(|argument| argument == "--require-hashes")
+    {
+        arguments.push("--require-hashes".to_string());
+    }
+    command.args(&arguments);
+    command
+        .arg("--python")
+        .arg(absolute_path(&settings.python))
+        .arg("--cache-dir")
+        .arg(&settings.uv_cache);
+    if settings.config.app.include_wheels {
+        command
+            .arg("--no-index")
+            .arg("--find-links")
+            .arg(&settings.dist);
+    }
+    command
+        .arg("--directory")
+        .arg(&settings.dist)
+        .current_dir(&settings.dist);
+    security::scrub_tls_env(&mut command);
     let status = command.status().context("could not run uv pip install")?;
     if !status.success() {
         bail!(
@@ -539,6 +916,10 @@ pub fn mark_installed(settings: &Settings) -> Result<()> {
 }
 
 fn command_name(alias: &str) -> Result<String> {
+    command_name_for(alias, cfg!(target_os = "windows"))
+}
+
+fn command_name_for(alias: &str, windows: bool) -> Result<String> {
     if alias.is_empty()
         || alias == "."
         || alias == ".."
@@ -547,7 +928,7 @@ fn command_name(alias: &str) -> Result<String> {
     {
         bail!("platform.alias must be a command name without path components");
     }
-    if cfg!(target_os = "windows") && !alias.to_ascii_lowercase().ends_with(".exe") {
+    if windows && !alias.to_ascii_lowercase().ends_with(".exe") {
         return Ok(format!("{alias}.exe"));
     }
     Ok(alias.to_string())
@@ -594,10 +975,16 @@ pub fn install_alias(settings: &Settings, executable: Option<&Path>) -> Result<O
             let mode = fs::metadata(&temporary)?.permissions().mode();
             fs::set_permissions(&temporary, fs::Permissions::from_mode(mode | 0o111))?;
         }
+        if settings.config.security.is_hardened() {
+            security::harden_file(&temporary)?;
+        }
         if destination.exists() {
             fs::remove_file(&destination).ok();
         }
         fs::rename(&temporary, &destination)?;
+    }
+    if settings.config.security.is_hardened() {
+        security::harden_file(&destination)?;
     }
     #[cfg(unix)]
     {
@@ -761,10 +1148,14 @@ pub fn uninstall(settings: &Settings) -> Result<()> {
 }
 
 fn remove_command(destination: &Path) -> Result<()> {
+    remove_command_for(destination, cfg!(target_os = "windows"))
+}
+
+fn remove_command_for(destination: &Path, windows: bool) -> Result<()> {
     if destination.exists() {
         match fs::remove_file(destination) {
             Ok(()) => {}
-            Err(error) if cfg!(target_os = "windows") => {
+            Err(error) if windows => {
                 let _ = error;
             }
             Err(error) => return Err(error.into()),
@@ -852,6 +1243,7 @@ mod tests {
         fs::create_dir_all(path.parent().ok_or("missing parent")?)?;
         fs::write(path, format!("#!/bin/sh\n{body}\n"))?;
         fs::set_permissions(path, fs::Permissions::from_mode(0o755))?;
+        crate::settle_script();
         Ok(())
     }
 
@@ -1207,6 +1599,362 @@ mod tests {
         fs::remove_dir_all(root).ok();
         Ok(())
     }
+
+    fn tar_gz_archive(
+        entries: &[(&str, &[u8], u32)],
+    ) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
+        let mut bytes = Vec::new();
+        {
+            let encoder = flate2::write::GzEncoder::new(&mut bytes, flate2::Compression::default());
+            let mut archive = tar::Builder::new(encoder);
+            for (name, data, mode) in entries {
+                let mut header = tar::Header::new_gnu();
+                header.set_size(data.len() as u64);
+                header.set_mode(*mode);
+                header.set_cksum();
+                archive.append_data(&mut header, *name, *data)?;
+            }
+            archive.finish()?;
+        }
+        Ok(bytes)
+    }
+
+    #[test]
+    fn secure_tier_uses_pinned_uv_checksum_without_sidecar(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        use crate::security::ArtifactPin;
+        let root = temp_root("secure-uv")?;
+        let mut settings = settings_for(&root)?;
+        fs::create_dir_all(&settings.dist)?;
+        settings.config.security = crate::config::Security::Install;
+        settings.config.uv.version = "1.0".to_string();
+
+        let suffix = if cfg!(target_os = "windows") {
+            ".exe"
+        } else {
+            ""
+        };
+        let uv_name = format!("uv{suffix}");
+        let uvx_name = format!("uvx{suffix}");
+        let uv_entry = format!("top/{uv_name}");
+        let uvx_entry = format!("top/{uvx_name}");
+        let archive_bytes = tar_gz_archive(&[
+            (uv_entry.as_str(), &b"hi"[..], 0o755),
+            (uvx_entry.as_str(), &b"hi"[..], 0o755),
+        ])?;
+        let digest = format!("{:x}", Sha256::digest(&archive_bytes));
+        let release = "uv-aarch64-apple-darwin.tar.gz".to_string();
+        // Only the archive is served: a sidecar fetch would be refused, so success proves the
+        // pinned checksum was used instead of a `.sha256` request.
+        let base = serve_once(vec![(format!("/1.0/{release}"), archive_bytes.clone())])?;
+        settings.config.uv.repo = base;
+        SecurityManifest {
+            security: "install".to_string(),
+            uv: Some(ArtifactPin {
+                release: release.clone(),
+                sha256: digest,
+                embedded: None,
+            }),
+            python: None,
+        }
+        .write(&settings.dist)?;
+        fs::create_dir_all(&settings.app)?;
+        fs::write(settings.app.join(&release), b"old")?;
+
+        install_uv(&settings)?;
+        assert!(settings.bin.join(&uv_name).is_file());
+        assert!(settings.bin.join(&uvx_name).is_file());
+        assert!(!settings.app.join(&release).exists());
+        fs::remove_dir_all(root).ok();
+        Ok(())
+    }
+
+    #[test]
+    fn strict_tier_fails_closed_on_missing_pins() -> Result<(), Box<dyn std::error::Error>> {
+        use crate::security::{ArtifactPin, PythonPin};
+        let root = temp_root("strict-missing")?;
+        let mut settings = settings_for(&root)?;
+        fs::create_dir_all(&settings.dist)?;
+        settings.config.security = crate::config::Security::Runtime;
+        SecurityManifest {
+            security: "runtime".to_string(),
+            uv: Some(ArtifactPin {
+                release: "uv-aarch64-apple-darwin.tar.gz".to_string(),
+                sha256: "a".repeat(64),
+                embedded: None,
+            }),
+            python: Some(PythonPin {
+                key: "cpython-3.14.5-macos-aarch64-none".to_string(),
+                url: "https://example.test/python.tar.gz".to_string(),
+                sha256: "b".repeat(64),
+                embedded: None,
+            }),
+        }
+        .write(&settings.dist)?;
+        assert!(install_uv(&settings).is_err());
+        assert!(install_python(&mut settings).is_err());
+
+        // Missing python manifest entry fails closed.
+        SecurityManifest {
+            security: "runtime".to_string(),
+            uv: None,
+            python: None,
+        }
+        .write(&settings.dist)?;
+        assert!(install_python(&mut settings).is_err());
+
+        // A manifest whose tier disagrees with app.security fails closed.
+        settings.config.security = crate::config::Security::Install;
+        SecurityManifest {
+            security: "runtime".to_string(),
+            uv: Some(ArtifactPin {
+                release: "uv.tar.gz".to_string(),
+                sha256: "a".repeat(64),
+                embedded: None,
+            }),
+            python: None,
+        }
+        .write(&settings.dist)?;
+        assert!(install_uv(&settings).is_err());
+        fs::remove_dir_all(root).ok();
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    fn python_archive() -> Result<Vec<u8>, Box<dyn std::error::Error>> {
+        let mut bytes = Vec::new();
+        {
+            let encoder = flate2::write::GzEncoder::new(&mut bytes, flate2::Compression::default());
+            let mut archive = tar::Builder::new(encoder);
+            // Leading `python/` component is stripped on extraction.
+            let mut interp = tar::Header::new_gnu();
+            interp.set_size(2);
+            interp.set_mode(0o755);
+            interp.set_cksum();
+            archive.append_data(&mut interp, "python/bin/python3.14", &b"py"[..])?;
+            for (name, target) in [
+                ("python/bin/python3", "python3.14"),
+                ("python/bin/python", "python3"),
+            ] {
+                let mut link = tar::Header::new_gnu();
+                link.set_entry_type(tar::EntryType::Symlink);
+                link.set_size(0);
+                link.set_mode(0o777);
+                link.set_cksum();
+                archive.append_link(&mut link, name, target)?;
+            }
+            archive.finish()?;
+        }
+        Ok(bytes)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn extracts_pinned_python_archive_and_locates_interpreter(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let root = temp_root("python-archive")?;
+        let archive = root.join("python.tar.gz");
+        fs::write(&archive, python_archive()?)?;
+        let destination = root.join("cpython-3.14.5-macos-aarch64-none");
+        extract_python_archive(&archive, &destination)?;
+        assert!(destination.join("bin/python3.14").is_file());
+        assert!(destination.join("bin/python3").is_file());
+        assert!(fs::symlink_metadata(destination.join("bin/python3"))?
+            .file_type()
+            .is_symlink());
+        assert_eq!(
+            locate_extracted_python(&destination)?,
+            destination.join("bin/python3")
+        );
+        fs::remove_dir_all(root).ok();
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn secure_pinned_python_install_filters_managed_env() -> Result<(), Box<dyn std::error::Error>>
+    {
+        use crate::security::PythonPin;
+        let root = temp_root("secure-python")?;
+        let mut settings = settings_for(&root)?;
+        settings.config.security = crate::config::Security::Install;
+        fs::create_dir_all(&settings.dist)?;
+
+        let archive_bytes = python_archive()?;
+        let digest = format!("{:x}", Sha256::digest(&archive_bytes));
+        let base = serve_once(vec![("/python.tar.gz".to_string(), archive_bytes)])?;
+        let key = "cpython-3.14.5-macos-aarch64-none".to_string();
+        SecurityManifest {
+            security: "install".to_string(),
+            uv: None,
+            python: Some(PythonPin {
+                key: key.clone(),
+                url: format!("{base}/python.tar.gz"),
+                sha256: digest,
+                embedded: None,
+            }),
+        }
+        .write(&settings.dist)?;
+
+        let args_file = root.join("venv-args.txt");
+        let env_file = root.join("venv-env.txt");
+        executable_script(
+            &settings.uv,
+            &format!(
+                "printf '%s\\n' \"$@\" > '{args}'\nif [ -n \"$UV_MANAGED_PYTHON\" ]; then echo present > '{env}'; else echo absent > '{env}'; fi\nexit 0",
+                args = args_file.display(),
+                env = env_file.display(),
+            ),
+        )?;
+
+        install_python(&mut settings)?;
+        assert!(settings.bin.join(&key).join("bin/python3").is_file());
+        let recorded = fs::read_to_string(&args_file)?;
+        assert!(recorded.contains("--python"), "{recorded}");
+        assert!(recorded.contains("--no-python-downloads"), "{recorded}");
+        assert!(!recorded.contains("--managed-python"), "{recorded}");
+        assert_eq!(fs::read_to_string(&env_file)?.trim(), "absent");
+        fs::remove_dir_all(root).ok();
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn strict_project_install_requires_hashes() -> Result<(), Box<dyn std::error::Error>> {
+        let root = temp_root("strict-project")?;
+        let mut settings = settings_for(&root)?;
+        settings.config.security = crate::config::Security::Runtime;
+        settings.config.app.include_wheels = true;
+        let dist = settings.dist.clone();
+        fs::create_dir_all(&dist)?;
+        fs::create_dir_all(&settings.bin)?;
+        fs::write(dist.join("demo-1.0-py3-none-any.whl"), b"wheel")?;
+        fs::write(dist.join(".ivaldi-wheel"), "demo-1.0-py3-none-any.whl")?;
+        let args_file = root.join("uv-args.txt");
+        executable_script(
+            &settings.uv,
+            &format!("printf '%s\\n' \"$@\" > '{}'\nexit 0", args_file.display()),
+        )?;
+
+        // Without a hashed requirements file the strict install refuses to run.
+        assert!(install_project(&settings).is_err());
+
+        fs::write(dist.join(REQUIREMENTS_FILE), "demo==1.0 --hash=sha256:00\n")?;
+        install_project(&settings)?;
+        let recorded = fs::read_to_string(&args_file)?;
+        assert!(recorded.contains("--require-hashes"), "{recorded}");
+        assert!(!recorded.contains("--only-binary"), "{recorded}");
+        assert!(recorded.contains("-r"), "{recorded}");
+        assert!(recorded.contains(".ivaldi-requirements.txt"), "{recorded}");
+        assert!(recorded.contains("--no-index"), "{recorded}");
+        assert!(recorded.contains("--find-links"), "{recorded}");
+        assert!(recorded.contains("--directory"), "{recorded}");
+        fs::remove_dir_all(root).ok();
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn strict_project_install_orders_security_flags_last_and_scrubs_tls_env(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let root = temp_root("strict-order")?;
+        let mut settings = settings_for(&root)?;
+        settings.config.security = crate::config::Security::Runtime;
+        settings.config.uv.install_args = vec!["--compile-bytecode".to_string()];
+        let dist = settings.dist.clone();
+        fs::create_dir_all(&dist)?;
+        fs::create_dir_all(&settings.bin)?;
+        fs::write(dist.join("demo-1.0-py3-none-any.whl"), b"wheel")?;
+        fs::write(dist.join(".ivaldi-wheel"), "demo-1.0-py3-none-any.whl")?;
+        fs::write(dist.join(REQUIREMENTS_FILE), "demo==1.0 --hash=sha256:00\n")?;
+        let args_file = root.join("uv-args.txt");
+        let env_file = root.join("uv-env.txt");
+        executable_script(
+            &settings.uv,
+            &format!(
+                "printf '%s\\n' \"$@\" > '{}'\nprintf '%s' \"${{UV_INSECURE_HOST:-missing}}\" > '{}'\nexit 0",
+                args_file.display(),
+                env_file.display()
+            ),
+        )?;
+
+        std::env::set_var("UV_INSECURE_HOST", "evil");
+        let result = install_project(&settings);
+        std::env::remove_var("UV_INSECURE_HOST");
+        result?;
+
+        let recorded = fs::read_to_string(&args_file)?;
+        let user_arg = recorded
+            .find("--compile-bytecode")
+            .ok_or("missing user arg")?;
+        assert_eq!(recorded.matches("--compile-bytecode").count(), 1);
+        let hashes = recorded
+            .find("--require-hashes")
+            .ok_or("missing hashes flag")?;
+        assert!(user_arg < hashes, "{recorded}");
+        assert_eq!(fs::read_to_string(&env_file)?, "missing");
+
+        settings.config.uv.install_args = vec!["--no-verify-hashes".to_string()];
+        assert!(install_project(&settings).is_err());
+        fs::remove_dir_all(root).ok();
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn hardened_install_directories_are_owner_only() -> Result<(), Box<dyn std::error::Error>> {
+        use std::os::unix::fs::PermissionsExt;
+        let root = temp_root("harden")?;
+        let mut settings = settings_for(&root)?;
+        for dir in [
+            &settings.app,
+            &settings.bin,
+            &settings.uv_cache,
+            &settings.dist,
+        ] {
+            fs::create_dir_all(dir)?;
+            fs::set_permissions(dir, fs::Permissions::from_mode(0o755))?;
+            crate::settle_script();
+        }
+        // Default tier leaves permissions untouched.
+        harden_install_directories(&settings)?;
+        assert_eq!(
+            fs::metadata(&settings.app)?.permissions().mode() & 0o777,
+            0o755
+        );
+
+        settings.config.security = crate::config::Security::Install;
+        harden_install_directories(&settings)?;
+        for dir in [
+            &settings.app,
+            &settings.bin,
+            &settings.uv_cache,
+            &settings.dist,
+        ] {
+            assert_eq!(fs::metadata(dir)?.permissions().mode() & 0o777, 0o700);
+        }
+        fs::remove_dir_all(root).ok();
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn hardened_alias_install_is_not_world_writable() -> Result<(), Box<dyn std::error::Error>> {
+        use std::os::unix::fs::PermissionsExt;
+        let root = temp_root("alias-harden")?;
+        let mut settings = settings_for(&root)?;
+        settings.config.security = crate::config::Security::Runtime;
+        settings.config.platform.add_to_path = true;
+        settings.exec = root.join("exec");
+        fs::create_dir_all(&settings.exec)?;
+        fs::create_dir_all(&settings.home)?;
+        let launcher = root.join("launcher");
+        fs::write(&launcher, b"launcher")?;
+        let installed = install_alias(&settings, Some(&launcher))?.ok_or("missing alias")?;
+        assert_eq!(fs::metadata(&installed)?.permissions().mode() & 0o022, 0);
+        fs::remove_dir_all(root).ok();
+        Ok(())
+    }
 }
 
 #[cfg(all(test, unix))]
@@ -1249,6 +1997,7 @@ mod more_tests {
         fs::create_dir_all(path.parent().ok_or("missing parent")?)?;
         fs::write(path, format!("#!/bin/sh\n{body}\n"))?;
         fs::set_permissions(path, fs::Permissions::from_mode(0o755))?;
+        crate::settle_script();
         Ok(())
     }
 
@@ -1428,6 +2177,7 @@ mod coverage_tests {
         fs::create_dir_all(path.parent().ok_or("missing parent")?)?;
         fs::write(path, format!("#!/bin/sh\n{body}\n"))?;
         fs::set_permissions(path, fs::Permissions::from_mode(0o755))?;
+        crate::settle_script();
         Ok(())
     }
 
@@ -1601,6 +2351,417 @@ mod coverage_tests {
         settings.config.platform.alias = Some("app".to_string());
         settings.exec = root.join("exec2");
         fs::create_dir_all(&settings.exec)?;
+        uninstall(&settings)?;
+        fs::remove_dir_all(root).ok();
+        Ok(())
+    }
+
+    fn serve_sequence(
+        responses: Vec<(String, Vec<u8>)>,
+    ) -> Result<String, Box<dyn std::error::Error>> {
+        let listener = TcpListener::bind("127.0.0.1:0")?;
+        let address = listener.local_addr()?;
+        std::thread::spawn(move || {
+            for (_path, body) in responses {
+                let Ok((mut stream, _)) = listener.accept() else {
+                    break;
+                };
+                let mut buffer = [0u8; 4096];
+                let _ = stream.read(&mut buffer);
+                let header = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = stream.write_all(header.as_bytes());
+                let _ = stream.write_all(&body);
+            }
+        });
+        Ok(format!("http://{address}"))
+    }
+
+    fn tar_gz(entries: &[(&str, &[u8])]) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
+        let mut bytes = Vec::new();
+        {
+            let encoder = flate2::write::GzEncoder::new(&mut bytes, flate2::Compression::default());
+            let mut archive = tar::Builder::new(encoder);
+            for (name, data) in entries {
+                let mut header = tar::Header::new_gnu();
+                header.set_size(data.len() as u64);
+                header.set_mode(0o755);
+                header.set_cksum();
+                archive.append_data(&mut header, *name, *data)?;
+            }
+            archive.finish()?;
+        }
+        Ok(bytes)
+    }
+
+    fn simple_python_archive() -> Result<Vec<u8>, Box<dyn std::error::Error>> {
+        let mut bytes = Vec::new();
+        {
+            let encoder = flate2::write::GzEncoder::new(&mut bytes, flate2::Compression::default());
+            let mut archive = tar::Builder::new(encoder);
+            let mut header = tar::Header::new_gnu();
+            header.set_size(2);
+            header.set_mode(0o755);
+            header.set_cksum();
+            archive.append_data(&mut header, "python/bin/python3.14", &b"py"[..])?;
+            let mut link = tar::Header::new_gnu();
+            link.set_entry_type(tar::EntryType::Symlink);
+            link.set_size(0);
+            link.set_mode(0o777);
+            link.set_cksum();
+            archive.append_link(&mut link, "python/bin/python3", "python3.14")?;
+            archive.finish()?;
+        }
+        Ok(bytes)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn strict_pinned_uv_install_covers_manifest_and_embedded_errors(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        use crate::security::{ArtifactPin, SecurityManifest};
+        let root = root("strict-uv-errors")?;
+        let mut settings = settings_for(&root)?;
+        settings.config.security = crate::config::Security::Runtime;
+        fs::create_dir_all(&settings.dist)?;
+
+        let no_uv = SecurityManifest {
+            security: "runtime".to_string(),
+            uv: None,
+            python: None,
+        };
+        no_uv.write(&settings.dist)?;
+        assert!(install_uv(&settings).is_err());
+
+        let release = "uv-aarch64-apple-darwin.tar.gz";
+        let missing_embedded = SecurityManifest {
+            security: "runtime".to_string(),
+            uv: Some(ArtifactPin {
+                release: release.to_string(),
+                sha256: "a".repeat(64),
+                embedded: Some("uv.tar.gz".to_string()),
+            }),
+            python: None,
+        };
+        missing_embedded.write(&settings.dist)?;
+        assert!(install_uv(&settings).is_err());
+
+        let artifact = security::artifact_path(&settings.dist, "uv.tar.gz")?;
+        fs::create_dir_all(artifact.parent().ok_or("missing parent")?)?;
+        fs::write(&artifact, b"wrong")?;
+        assert!(install_uv(&settings).is_err());
+
+        let uv_only = tar_gz(&[("top/uv", b"uv")])?;
+        fs::write(&artifact, &uv_only)?;
+        let matching = SecurityManifest {
+            security: "runtime".to_string(),
+            uv: Some(ArtifactPin {
+                release: release.to_string(),
+                sha256: format!("{:x}", Sha256::digest(&uv_only)),
+                embedded: Some("uv.tar.gz".to_string()),
+            }),
+            python: None,
+        };
+        matching.write(&settings.dist)?;
+        assert!(install_uv(&settings).is_err());
+
+        let full = tar_gz(&[("top/uv", b"uv"), ("top/uvx", b"uvx")])?;
+        fs::write(&artifact, &full)?;
+        let matching = SecurityManifest {
+            security: "runtime".to_string(),
+            uv: Some(ArtifactPin {
+                release: release.to_string(),
+                sha256: format!("{:x}", Sha256::digest(&full)),
+                embedded: Some("uv.tar.gz".to_string()),
+            }),
+            python: None,
+        };
+        matching.write(&settings.dist)?;
+        install_uv(&settings)?;
+        assert!(settings.bin.join("uv").is_file());
+        fs::remove_dir_all(root).ok();
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn strict_pinned_python_install_covers_manifest_and_embedded_errors(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        use crate::security::{PythonPin, SecurityManifest};
+        let root = root("strict-python-errors")?;
+        let mut settings = settings_for(&root)?;
+        settings.config.security = crate::config::Security::Runtime;
+        fs::create_dir_all(&settings.dist)?;
+        fs::create_dir_all(&settings.bin)?;
+        executable(&settings.uv, "exit 0")?;
+        let key = "cpython-3.14.5-macos-aarch64-none";
+
+        // A manifest tier that disagrees with app.security fails closed for Python too.
+        settings.config.security = crate::config::Security::Install;
+        let mismatched = SecurityManifest {
+            security: "runtime".to_string(),
+            uv: None,
+            python: Some(PythonPin {
+                key: key.to_string(),
+                url: "https://example.test/python.tar.gz".to_string(),
+                sha256: "a".repeat(64),
+                embedded: None,
+            }),
+        };
+        mismatched.write(&settings.dist)?;
+        assert!(install_python(&mut settings).is_err());
+        settings.config.security = crate::config::Security::Runtime;
+
+        let missing = SecurityManifest {
+            security: "runtime".to_string(),
+            uv: None,
+            python: Some(PythonPin {
+                key: key.to_string(),
+                url: "https://example.test/python.tar.gz".to_string(),
+                sha256: "a".repeat(64),
+                embedded: Some("python.tar.gz".to_string()),
+            }),
+        };
+        missing.write(&settings.dist)?;
+        assert!(install_python(&mut settings).is_err());
+
+        let artifact = security::artifact_path(&settings.dist, "python.tar.gz")?;
+        fs::create_dir_all(artifact.parent().ok_or("missing parent")?)?;
+        fs::write(&artifact, b"wrong")?;
+        assert!(install_python(&mut settings).is_err());
+
+        let archive = simple_python_archive()?;
+        fs::write(&artifact, &archive)?;
+        let matching = SecurityManifest {
+            security: "runtime".to_string(),
+            uv: None,
+            python: Some(PythonPin {
+                key: key.to_string(),
+                url: "https://example.test/python.tar.gz".to_string(),
+                sha256: format!("{:x}", Sha256::digest(&archive)),
+                embedded: Some("python.tar.gz".to_string()),
+            }),
+        };
+        matching.write(&settings.dist)?;
+        fs::create_dir_all(settings.bin.join(key).join("bin"))?;
+        fs::write(settings.bin.join(key).join("bin/python3"), b"old")?;
+        fs::create_dir_all(settings.venv.join("stale"))?;
+        install_python(&mut settings)?;
+        assert!(!settings.venv.join("stale").exists());
+
+        executable(&settings.uv, "exit 2")?;
+        assert!(install_python(&mut settings).is_err());
+        fs::remove_dir_all(root).ok();
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn install_uv_into_covers_existing_download_and_missing_executables(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let root = root("uv-into")?;
+        let release = resolve_release()?;
+        let archive = tar_gz(&[("top/uv", b"uv")])?;
+        let digest = format!("{:x}", Sha256::digest(&archive));
+        let base = serve_sequence(vec![
+            (format!("/1.0/{release}.sha256"), digest.into_bytes()),
+            (format!("/1.0/{release}"), archive),
+        ])?;
+        let app_dir = root.join("app");
+        let bin_dir = root.join("bin");
+        fs::create_dir_all(&app_dir)?;
+        fs::write(app_dir.join(&release), b"old")?;
+        assert!(install_uv_into(&app_dir, &bin_dir, "1.0", &base, &[]).is_err());
+        fs::remove_dir_all(root).ok();
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn extract_python_archive_skips_unsafe_entries_and_locates_fallbacks(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let root = root("python-extract")?;
+        let archive_path = root.join("python.tar.gz");
+        {
+            let file = File::create(&archive_path)?;
+            let encoder = flate2::write::GzEncoder::new(file, flate2::Compression::default());
+            let mut archive = tar::Builder::new(encoder);
+            let mut unsafe_header = tar::Header::new_gnu();
+            unsafe_header.set_size(1);
+            unsafe_header.set_mode(0o644);
+            {
+                let gnu = unsafe_header.as_gnu_mut().ok_or("not gnu header")?;
+                gnu.name[..12].copy_from_slice(b"../escape\0\0\0");
+            }
+            unsafe_header.set_cksum();
+            archive.append(&unsafe_header, &b"x"[..])?;
+
+            let mut single = tar::Header::new_gnu();
+            single.set_size(1);
+            single.set_mode(0o644);
+            single.set_cksum();
+            archive.append_data(&mut single, "python", &b"x"[..])?;
+
+            let mut dir = tar::Header::new_gnu();
+            dir.set_entry_type(tar::EntryType::Directory);
+            dir.set_size(0);
+            dir.set_mode(0o755);
+            dir.set_cksum();
+            archive.append_data(&mut dir, "python/bin", std::io::empty())?;
+
+            let mut unsafe_link = tar::Header::new_gnu();
+            unsafe_link.set_entry_type(tar::EntryType::Symlink);
+            unsafe_link.set_size(0);
+            unsafe_link.set_mode(0o777);
+            unsafe_link.set_cksum();
+            archive.append_link(&mut unsafe_link, "python/bin/badlink", "../outside")?;
+
+            let mut hardlink = tar::Header::new_gnu();
+            hardlink.set_entry_type(tar::EntryType::Link);
+            hardlink.set_size(0);
+            hardlink.set_mode(0o644);
+            hardlink.set_cksum();
+            archive.append_link(&mut hardlink, "python/bin/hardlink", "python/bin/python")?;
+
+            let mut python = tar::Header::new_gnu();
+            python.set_size(2);
+            python.set_mode(0o755);
+            python.set_cksum();
+            archive.append_data(&mut python, "python/bin/python", &b"py"[..])?;
+            archive.finish()?;
+        }
+        let destination = root.join("extracted");
+        extract_python_archive(&archive_path, &destination)?;
+        assert!(!root.join("escape").exists());
+        assert!(!destination.join("bin/badlink").exists());
+        assert_eq!(
+            locate_extracted_python(&destination)?,
+            destination.join("bin/python")
+        );
+        assert!(locate_extracted_python_for(&root.join("empty"), true).is_err());
+        fs::create_dir_all(root.join("windows"))?;
+        fs::write(root.join("windows/python.exe"), b"")?;
+        assert_eq!(
+            locate_extracted_python_for(&root.join("windows"), true)?,
+            root.join("windows/python.exe")
+        );
+        fs::remove_dir_all(root).ok();
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn uv_environment_skips_tls_overrides_when_hardened() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let root = root("env-hardened")?;
+        let mut settings = settings_for(&root)?;
+        settings.config.security = crate::config::Security::Install;
+        std::env::set_var("UV_INSECURE_HOST", "evil");
+        let env = uv_environment(&settings);
+        std::env::remove_var("UV_INSECURE_HOST");
+        assert!(!env.iter().any(|(key, _)| key == "UV_INSECURE_HOST"));
+        fs::remove_dir_all(root).ok();
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn secure_project_install_scrubs_tls_env_and_strict_reports_failure(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let root = root("project-security")?;
+        let mut settings = settings_for(&root)?;
+        settings.config.security = crate::config::Security::Install;
+        let dist = settings.dist.clone();
+        fs::create_dir_all(&dist)?;
+        fs::create_dir_all(&settings.bin)?;
+        fs::write(dist.join("demo-1.0-py3-none-any.whl"), b"wheel")?;
+        fs::write(dist.join(".ivaldi-wheel"), "demo-1.0-py3-none-any.whl")?;
+        let env_file = root.join("env.txt");
+        executable(
+            &settings.uv,
+            &format!(
+                "printf '%s' \"${{UV_INSECURE_HOST:-missing}}\" > '{}'\nexit 0",
+                env_file.display()
+            ),
+        )?;
+        std::env::set_var("UV_INSECURE_HOST", "evil");
+        let result = install_project(&settings);
+        std::env::remove_var("UV_INSECURE_HOST");
+        result?;
+        assert_eq!(fs::read_to_string(&env_file)?, "missing");
+
+        settings.config.security = crate::config::Security::Runtime;
+        fs::write(dist.join(REQUIREMENTS_FILE), "demo==1.0 --hash=sha256:00\n")?;
+        executable(&settings.uv, "exit 1")?;
+        assert!(install_project(&settings).is_err());
+        fs::remove_dir_all(root).ok();
+        Ok(())
+    }
+
+    #[test]
+    fn command_name_and_remove_command_handle_windows_branches(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        assert_eq!(command_name_for("app", true)?, "app.exe");
+        assert_eq!(command_name_for("app.exe", true)?, "app.exe");
+        assert_eq!(command_name_for("app", false)?, "app");
+        let root = root("windows-remove")?;
+        let dir = root.join("dir");
+        fs::create_dir_all(&dir)?;
+        remove_command_for(&dir, true)?;
+        assert!(dir.exists());
+        fs::remove_dir_all(root).ok();
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn alias_and_config_edge_cases_cover_fish_and_unterminated_blocks(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let root = root("alias-extra")?;
+        let mut settings = settings_for(&root)?;
+        let launcher = root.join("launcher");
+        fs::write(&launcher, b"launcher")?;
+        settings.config.platform.add_to_path = true;
+        assert!(install_alias(&settings, None)?.is_none());
+
+        settings.exec = root.join("exec");
+        fs::create_dir_all(&settings.exec)?;
+        let installed = settings.exec.join("app");
+        fs::write(&installed, b"launcher")?;
+        install_alias(&settings, Some(&installed))?;
+
+        let home = root.join("home");
+        fs::create_dir_all(home.join(".config/fish"))?;
+        let fish_config = home.join(".config/fish/config.fish");
+        fs::write(&fish_config, "set -gx KEEP 1")?;
+        install_shell_alias("app", &launcher, &fish_config, "fish")?;
+        install_shell_path(&settings.exec, &fish_config, "fish")?;
+        let fish = fs::read_to_string(&fish_config)?;
+        assert!(fish.contains("alias app '"), "{fish}");
+        assert!(fish.contains("contains -- "), "{fish}");
+
+        let zshrc = home.join(".zshrc");
+        fs::write(&zshrc, "# start\npartial")?;
+        upsert_managed_block(&zshrc, "# start", "# end", "# start\nbody\n# end\n")?;
+        let content = fs::read_to_string(&zshrc)?;
+        assert!(content.contains("# end"));
+        assert!(content.ends_with('\n'));
+        fs::write(
+            &zshrc,
+            "# >>> ivaldi alias: app >>>\nalias app=x\n# <<< ivaldi alias: app <<<\nexport KEEP=1\n",
+        )?;
+        remove_shell_alias_in(&home, "app")?;
+        assert!(fs::read_to_string(&zshrc)?.contains("export KEEP=1"));
+
+        let dir_config = root.join("config-dir");
+        fs::create_dir_all(&dir_config)?;
+        assert!(write_config_atomic(&dir_config, "x").is_err());
+
+        settings.config.platform.add_to_path = true;
+        settings.config.platform.alias = None;
+        settings.app = root.join("missing-app");
         uninstall(&settings)?;
         fs::remove_dir_all(root).ok();
         Ok(())
