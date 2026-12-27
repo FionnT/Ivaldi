@@ -66,7 +66,10 @@ fn extract_payload_with_cache(exe: &Path, cache_root: &Path) -> Result<PathBuf> 
 
     let hash = hex_prefix(&info.checksum, 16);
     let destination = cache_root.join("ivaldi").join("payloads").join(&hash);
-    if destination.join("dist").join("ivaldi.toml").is_file() {
+    let cache_present = destination.join("dist").join("ivaldi.toml").is_file();
+    // Strict payloads are never reused from cache: re-extract fresh so a tampered extraction
+    // cannot persist between runs.
+    if cache_present && !payload_is_strict(&payload) {
         return Ok(destination);
     }
 
@@ -94,6 +97,33 @@ fn extract_payload_with_cache(exe: &Path, cache_root: &Path) -> Result<PathBuf> 
         fs::remove_dir_all(&temporary).ok();
     }
     result
+}
+
+/// Peek at `dist/ivaldi.toml` inside the verified payload to decide whether the payload is a
+/// strict-tier build. Any parse/extraction failure falls back to `false` (existing cache behavior).
+fn payload_is_strict(payload: &[u8]) -> bool {
+    let Ok(Some(content)) = peek_dist_config(payload) else {
+        return false;
+    };
+    match crate::config::parse_config(&content) {
+        Ok(config) => config.security.is_strict(),
+        Err(_) => false,
+    }
+}
+
+fn peek_dist_config(payload: &[u8]) -> Result<Option<String>> {
+    let decoder = GzDecoder::new(payload);
+    let mut archive = tar::Archive::new(decoder);
+    for entry in archive.entries()? {
+        let mut entry = entry?;
+        let path = entry.path()?.into_owned();
+        if path == Path::new("dist").join("ivaldi.toml") {
+            let mut content = String::new();
+            entry.read_to_string(&mut content)?;
+            return Ok(Some(content));
+        }
+    }
+    Ok(None)
 }
 
 fn extract_tar_gz(bytes: &[u8], destination: &Path) -> Result<()> {
@@ -335,6 +365,64 @@ mod success_tests {
         assert!(first.join("dist/ivaldi.toml").is_file());
         let second = extract_payload_with_cache(&exe, &cache)?;
         assert_eq!(first, second);
+        fs::remove_dir_all(root).ok();
+        Ok(())
+    }
+
+    fn launcher_with_config(
+        root: &Path,
+        config: &str,
+    ) -> Result<PathBuf, Box<dyn std::error::Error>> {
+        let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
+        {
+            let mut builder = tar::Builder::new(&mut encoder);
+            let data = config.as_bytes();
+            let mut header = tar::Header::new_gnu();
+            header.set_size(data.len() as u64);
+            header.set_mode(0o644);
+            header.set_cksum();
+            builder.append_data(&mut header, "dist/ivaldi.toml", data)?;
+            builder.finish()?;
+        }
+        let payload = encoder.finish()?;
+        let digest = Sha256::digest(&payload);
+        let exe = root.join("launcher");
+        let mut bytes = b"host".to_vec();
+        bytes.extend_from_slice(&payload);
+        bytes.extend_from_slice(&(payload.len() as u64).to_le_bytes());
+        bytes.extend_from_slice(&digest);
+        bytes.extend_from_slice(PAYLOAD_MAGIC);
+        fs::write(&exe, bytes)?;
+        Ok(exe)
+    }
+
+    const BASE_CONFIG: &str = "[app]\nmode = \"proxy\"\nentrypoint = \"pkg:main\"\n[python]\nversion = \"3.14.5\"\n[darwin]\nlocation = \"app\"\nalias = \"app\"\n[linux]\nlocation = \"app\"\nalias = \"app\"\n[windows]\nlocation = \"app\"\nalias = \"app\"\n";
+
+    #[test]
+    fn strict_payload_is_reextracted_fresh() -> Result<(), Box<dyn std::error::Error>> {
+        let root =
+            std::env::temp_dir().join(format!("ivaldi-payload-strict-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root)?;
+
+        let strict_config = BASE_CONFIG.replace("[app]\n", "[app]\nsecurity = \"strict\"\n");
+        let strict = launcher_with_config(&root, &strict_config)?;
+        let cache = root.join("strict-cache");
+        let first = extract_payload_with_cache(&strict, &cache)?;
+        assert!(first.join("dist/ivaldi.toml").is_file());
+        fs::write(first.join("stale"), "x")?;
+        let second = extract_payload_with_cache(&strict, &cache)?;
+        assert_eq!(first, second);
+        assert!(!second.join("stale").exists());
+
+        let default = launcher_with_config(&root, BASE_CONFIG)?;
+        let default_cache = root.join("default-cache");
+        let d1 = extract_payload_with_cache(&default, &default_cache)?;
+        fs::write(d1.join("stale"), "x")?;
+        let d2 = extract_payload_with_cache(&default, &default_cache)?;
+        assert_eq!(d1, d2);
+        assert!(d2.join("stale").exists());
+
         fs::remove_dir_all(root).ok();
         Ok(())
     }

@@ -119,6 +119,13 @@ All default settings and flags are visible in [`crates/ivaldi-core/src/settings.
     values:
       - `proxy` (default)
       - `executor`
+  security:
+    description: Security tier. `default` keeps current behavior. `secure` pins UV and Python artifact checksums at build time, rejects insecure TLS options, fails closed on checksum problems, and restricts install directory permissions. `strict` additionally embeds UV and Python artifacts in the payload (no install-time downloads for them), hash-pins and restricts dependency installs to wheels, verifies the installed payload on every run, and scrubs Python environment variables from the wrapped application.
+    type: str
+    values:
+      - `default` (default)
+      - `secure`
+      - `strict`
   entrypoint: 
     description: The entrypoint for your application. Can be a module e.g. `mycli` or a specific command, e.g. `mycli:main`
     type: str

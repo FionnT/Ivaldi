@@ -71,6 +71,7 @@ fn load_config_dict(py: Python<'_>, path: &str) -> PyResult<Py<PyDict>> {
             ivaldi_core::config::Mode::Executor => "executor",
         },
     )?;
+    result.set_item("security", config.security.as_str())?;
     result.set_item("entrypoint", &config.app.entrypoint)?;
     result.set_item("app_version", &config.app.version)?;
     result.set_item("include_wheels", config.app.include_wheels)?;

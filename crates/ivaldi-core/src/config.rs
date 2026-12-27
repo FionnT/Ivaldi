@@ -18,6 +18,40 @@ impl Mode {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Security {
+    Default,
+    Secure,
+    Strict,
+}
+
+impl Security {
+    pub fn parse(value: Option<&str>) -> Result<Self> {
+        match value.unwrap_or("default") {
+            "default" => Ok(Self::Default),
+            "secure" => Ok(Self::Secure),
+            "strict" => Ok(Self::Strict),
+            other => bail!("app.security must be 'default', 'secure', or 'strict', got {other:?}"),
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Default => "default",
+            Self::Secure => "secure",
+            Self::Strict => "strict",
+        }
+    }
+
+    pub fn is_hardened(self) -> bool {
+        !matches!(self, Self::Default)
+    }
+
+    pub fn is_strict(self) -> bool {
+        matches!(self, Self::Strict)
+    }
+}
+
 #[derive(Debug, Deserialize)]
 struct RawConfig {
     mode: Option<String>,
@@ -35,6 +69,7 @@ struct RawConfig {
 #[derive(Debug, Deserialize, Default)]
 struct RawApp {
     mode: Option<String>,
+    security: Option<String>,
     version: Option<String>,
     entrypoint: Option<String>,
     build: Option<RawAppBuild>,
@@ -132,6 +167,7 @@ pub struct PlatformConfig {
 #[derive(Debug, Clone)]
 pub struct Config {
     pub mode: Mode,
+    pub security: Security,
     pub app: AppConfig,
     pub python: PythonConfig,
     pub uv: UvConfig,
@@ -163,6 +199,7 @@ pub fn parse_config(content: &str) -> Result<Config> {
         bail!("mode must be set under [app] (app.mode)");
     }
     let mode = Mode::parse(raw.app.mode.as_deref())?;
+    let security = Security::parse(raw.app.security.as_deref())?;
     let entrypoint = raw
         .app
         .entrypoint
@@ -233,6 +270,7 @@ pub fn parse_config(content: &str) -> Result<Config> {
 
     Ok(Config {
         mode,
+        security,
         app: AppConfig {
             version: raw.app.version.unwrap_or_else(|| "0.0.1".to_string()),
             entrypoint,
@@ -315,6 +353,39 @@ mod tests {
     {
         assert!(parse_config(&config(Some("other"), "pkg:main")).is_err());
         assert!(parse_config(&config(None, "")).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn parses_security_tiers_and_rejects_invalid_values() -> Result<(), Box<dyn std::error::Error>>
+    {
+        assert_eq!(
+            parse_config(&config(None, "pkg:main"))?.security,
+            Security::Default
+        );
+        for (value, expected) in [
+            ("default", Security::Default),
+            ("secure", Security::Secure),
+            ("strict", Security::Strict),
+        ] {
+            let content = config(None, "pkg:main").replace(
+                "entrypoint = \"pkg:main\"",
+                &format!("entrypoint = \"pkg:main\"\nsecurity = \"{value}\""),
+            );
+            let parsed = parse_config(&content)?;
+            assert_eq!(parsed.security, expected);
+            assert_eq!(parsed.security.as_str(), value);
+        }
+        let invalid = config(None, "pkg:main").replace(
+            "entrypoint = \"pkg:main\"",
+            "entrypoint = \"pkg:main\"\nsecurity = \"paranoid\"",
+        );
+        assert!(parse_config(&invalid).is_err());
+        assert!(!Security::Default.is_hardened());
+        assert!(Security::Secure.is_hardened());
+        assert!(Security::Strict.is_hardened());
+        assert!(Security::Strict.is_strict());
+        assert!(!Security::Secure.is_strict());
         Ok(())
     }
 

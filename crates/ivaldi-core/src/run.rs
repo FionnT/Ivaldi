@@ -5,6 +5,7 @@ use std::process::Command;
 
 use crate::config::Mode;
 use crate::paths::Settings;
+use crate::security;
 
 pub const ENTRYPOINT_RUNNER: &str = r#"
 import importlib
@@ -66,6 +67,11 @@ pub fn run_proxy(settings: &Settings, args: &[String]) -> Result<i32> {
         .arg("--");
     for argument in entrypoint_command(&settings.config.app.entrypoint, &python, args) {
         command.arg(argument);
+    }
+    if settings.config.security.is_strict() {
+        for key in security::python_env_keys() {
+            command.env_remove(key);
+        }
     }
     command.current_dir(&settings.app);
     let status = command.status().context("could not launch application")?;
@@ -257,6 +263,9 @@ fn find_libpython(settings: &Settings, major: &str, minor: &str) -> Result<(Path
 }
 
 fn run_executor(settings: &Settings, args: &[String], executable: &Path) -> Result<i32> {
+    if settings.config.security.is_strict() {
+        security::scrub_process_python_env();
+    }
     let (major, minor) = version_parts(&settings.config.python.version);
     let (base_root, libpython) = find_libpython(settings, &major, &minor)?;
     let site_packages = venv_site_packages(settings, &major, &minor);
@@ -286,6 +295,7 @@ fn run_executor(settings: &Settings, args: &[String], executable: &Path) -> Resu
         base: &base_root,
         site_packages: &site_packages,
         app_dir: &app_root,
+        scrub_python_env: settings.config.security.is_strict(),
     };
 
     let script = match parse_python_invocation(args) {
@@ -354,6 +364,7 @@ struct BootstrapLayout<'a> {
     base: &'a Path,
     site_packages: &'a Path,
     app_dir: &'a Path,
+    scrub_python_env: bool,
 }
 
 /// Python lines shared by the application and interpreter bootstrap scripts.
@@ -366,6 +377,11 @@ fn bootstrap_preamble(layout: &BootstrapLayout) -> Result<String> {
     let venv = literal(&layout.venv.to_string_lossy())?;
     let base = literal(&layout.base.to_string_lossy())?;
     let site_packages = literal(&layout.site_packages.to_string_lossy())?;
+    let scrub = if layout.scrub_python_env {
+        "for _ivaldi_key in [key for key in os.environ if key.startswith(\"PYTHON\")]:\n    os.environ.pop(_ivaldi_key, None)\n".to_string()
+    } else {
+        "os.environ.pop(\"PYTHONHOME\", None)\n".to_string()
+    };
 
     Ok(format!(
         r#"import os
@@ -380,8 +396,7 @@ sys.base_exec_prefix = {base}
 site_packages = {site_packages}
 if site_packages not in sys.path:
     sys.path.append(site_packages)
-os.environ.pop("PYTHONHOME", None)
-"#
+{scrub}"#
     ))
 }
 
@@ -531,6 +546,7 @@ mod tests {
             base: Path::new("/base"),
             site_packages: Path::new("/venv/lib/site-packages"),
             app_dir: Path::new("/app"),
+            scrub_python_env: false,
         };
         let script = build_bootstrap_script(&layout, "pkg:main", &["arg".to_string()])?;
         assert!(script.contains("sys.executable = \"/launcher\""));
@@ -623,6 +639,7 @@ mod tests {
             base: Path::new("/base"),
             site_packages: Path::new("/venv/lib/site-packages"),
             app_dir: Path::new("/app"),
+            scrub_python_env: false,
         };
         let stdin_args = args(&["-"]);
         let stdin = parse_python_invocation(&stdin_args).ok_or("missing stdin invocation")?;
@@ -681,6 +698,73 @@ mod tests {
             settings.venv.join("lib/python3.14/site-packages")
         );
         assert!(find_libpython(&settings, "3", "14").is_err());
+        std::fs::remove_dir_all(root).ok();
+        Ok(())
+    }
+
+    #[test]
+    fn strict_bootstrap_preamble_scrubs_python_env() -> Result<(), Box<dyn std::error::Error>> {
+        let strict = BootstrapLayout {
+            launcher: Path::new("/launcher"),
+            venv: Path::new("/venv"),
+            base: Path::new("/base"),
+            site_packages: Path::new("/venv/lib/site-packages"),
+            app_dir: Path::new("/app"),
+            scrub_python_env: true,
+        };
+        let script = bootstrap_preamble(&strict)?;
+        assert!(script.contains("key.startswith(\"PYTHON\")"));
+        assert!(!script.contains("os.environ.pop(\"PYTHONHOME\", None)"));
+
+        let default = BootstrapLayout {
+            scrub_python_env: false,
+            ..strict
+        };
+        let script = bootstrap_preamble(&default)?;
+        assert!(script.contains("os.environ.pop(\"PYTHONHOME\", None)"));
+        assert!(!script.contains("key.startswith(\"PYTHON\")"));
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn strict_proxy_removes_python_env_vars() -> Result<(), Box<dyn std::error::Error>> {
+        use std::os::unix::fs::PermissionsExt;
+        let root = std::env::temp_dir().join(format!("ivaldi-run-env-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let bin = root.join("bin");
+        let venv = root.join("venv");
+        let app = root.join("app");
+        std::fs::create_dir_all(&bin)?;
+        std::fs::create_dir_all(venv.join("bin"))?;
+        std::fs::create_dir_all(&app)?;
+        let uv = bin.join("uv");
+        std::fs::write(
+            &uv,
+            "#!/bin/sh\nif [ -n \"$PYTHONPATH\" ]; then exit 42; fi\nexit 0\n",
+        )?;
+        std::fs::set_permissions(&uv, std::fs::Permissions::from_mode(0o755))?;
+        let python = venv.join("bin/python");
+        std::fs::write(&python, "")?;
+        let config = parse_config(
+            "[app]\nsecurity = \"strict\"\nmode = \"proxy\"\nentrypoint = \"pkg:main\"\n[python]\nversion = \"3.14.5\"\n[darwin]\nlocation = \"app\"\nalias = \"app\"\n[linux]\nlocation = \"app\"\nalias = \"app\"\n[windows]\nlocation = \"app\"\nalias = \"app\"\n",
+        )?;
+        let settings = crate::paths::set_platform_home(config)?;
+        let mut settings = Settings {
+            app,
+            bin,
+            venv,
+            uv_cache: root.join("cache"),
+            uv,
+            python,
+            ..settings
+        };
+        std::env::set_var("PYTHONPATH", "/tmp/ivaldi-polluted");
+        assert_eq!(run_proxy(&settings, &[])?, 0);
+        // Default tier passes the parent environment through unchanged.
+        settings.config.security = crate::config::Security::Default;
+        assert_eq!(run_proxy(&settings, &[])?, 42);
+        std::env::remove_var("PYTHONPATH");
         std::fs::remove_dir_all(root).ok();
         Ok(())
     }

@@ -3,7 +3,7 @@ use std::path::Path;
 use std::process::ExitCode;
 
 use ivaldi_core::paths::Settings;
-use ivaldi_core::{config, install, paths, payload, run};
+use ivaldi_core::{config, install, paths, payload, run, security};
 
 fn is_admin() -> bool {
     #[cfg(unix)]
@@ -73,6 +73,10 @@ fn application() -> Result<i32> {
         }
     } else if !installed {
         install::install_with_ownership(&mut settings, &bundled_dist, Some(&executable))?;
+    }
+
+    if settings.config.security.is_strict() && install::is_installed(&settings) {
+        security::verify_installed_dist(&settings.dist, &bundled_dist)?;
     }
 
     if settings.config.platform.admin.needs("run") && !is_admin() {

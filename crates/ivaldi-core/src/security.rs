@@ -1,0 +1,613 @@
+use anyhow::{anyhow, bail, Context, Result};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::collections::BTreeMap;
+use std::fs::{self, File};
+use std::io::{Read, Write};
+use std::path::{Component, Path, PathBuf};
+use std::process::Command;
+
+use crate::config::Security;
+
+pub const SECURITY_MANIFEST: &str = ".ivaldi-security.json";
+pub const DIST_MANIFEST: &str = ".ivaldi-dist-manifest.json";
+pub const REQUIREMENTS_FILE: &str = ".ivaldi-requirements.txt";
+pub const ARTIFACTS_DIR: &str = ".ivaldi-artifacts";
+
+const FORBIDDEN_ARG_PREFIXES: &[&str] = &[
+    "--allow-insecure-host",
+    "--native-tls",
+    "--no-verify",
+    "--insecure",
+    "--trusted-host",
+    "--no-check-certificate",
+    "--disable-tls",
+];
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ArtifactPin {
+    pub release: String,
+    pub sha256: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub embedded: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct PythonPin {
+    pub key: String,
+    pub url: String,
+    pub sha256: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub embedded: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SecurityManifest {
+    pub security: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub uv: Option<ArtifactPin>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub python: Option<PythonPin>,
+}
+
+impl SecurityManifest {
+    pub fn load(dist: &Path) -> Result<Self> {
+        let path = dist.join(SECURITY_MANIFEST);
+        let content = fs::read_to_string(&path).with_context(|| {
+            format!(
+                "app.security requires a pinned security manifest at {}",
+                path.display()
+            )
+        })?;
+        let manifest: Self = serde_json::from_str(&content)
+            .with_context(|| format!("invalid security manifest at {}", path.display()))?;
+        manifest.validate()?;
+        Ok(manifest)
+    }
+
+    pub fn write(&self, dist: &Path) -> Result<()> {
+        self.validate()?;
+        fs::create_dir_all(dist)?;
+        let content = serde_json::to_string_pretty(self)?;
+        fs::write(dist.join(SECURITY_MANIFEST), format!("{content}\n"))?;
+        Ok(())
+    }
+
+    pub fn validate(&self) -> Result<()> {
+        if !matches!(self.security.as_str(), "default" | "secure" | "strict") {
+            bail!(
+                "invalid app.security value in manifest: {:?}",
+                self.security
+            );
+        }
+        if let Some(uv) = &self.uv {
+            validate_checksum(&uv.sha256, "uv")?;
+            if uv.release.is_empty() || Path::new(&uv.release).components().count() != 1 {
+                bail!("invalid pinned UV release name: {:?}", uv.release);
+            }
+            if let Some(embedded) = &uv.embedded {
+                validate_embedded_name(embedded)?;
+            }
+        }
+        if let Some(python) = &self.python {
+            validate_checksum(&python.sha256, "python")?;
+            if python.url.is_empty() || python.key.is_empty() {
+                bail!("invalid pinned Python entry in security manifest");
+            }
+            if Path::new(&python.key).components().count() != 1 {
+                bail!("invalid pinned Python key: {:?}", python.key);
+            }
+            if let Some(embedded) = &python.embedded {
+                validate_embedded_name(embedded)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+fn validate_checksum(value: &str, label: &str) -> Result<()> {
+    if value.len() != 64 || !value.chars().all(|character| character.is_ascii_hexdigit()) {
+        bail!("malformed pinned {label} checksum in security manifest");
+    }
+    Ok(())
+}
+
+fn validate_embedded_name(name: &str) -> Result<()> {
+    let path = Path::new(name);
+    if name.is_empty()
+        || path.components().count() != 1
+        || path
+            .components()
+            .any(|component| !matches!(component, Component::Normal(_)))
+    {
+        bail!("invalid embedded artifact name in security manifest: {name:?}");
+    }
+    Ok(())
+}
+
+pub fn artifact_path(dist: &Path, name: &str) -> Result<PathBuf> {
+    validate_embedded_name(name)?;
+    Ok(dist.join(ARTIFACTS_DIR).join(name))
+}
+
+pub fn is_forbidden_arg(arg: &str) -> bool {
+    let normalized = arg.to_ascii_lowercase();
+    FORBIDDEN_ARG_PREFIXES.iter().any(|prefix| {
+        normalized == *prefix
+            || normalized
+                .strip_prefix(prefix)
+                .is_some_and(|rest| rest.starts_with('='))
+    })
+}
+
+pub fn validate_security_args(security: Security, args: &[String], scope: &str) -> Result<()> {
+    if !security.is_hardened() {
+        return Ok(());
+    }
+    for arg in args {
+        if is_forbidden_arg(arg) {
+            bail!(
+                "app.security = {:?} rejects insecure option {:?} in {scope}",
+                security.as_str(),
+                arg
+            );
+        }
+    }
+    Ok(())
+}
+
+pub fn warn_security_args(security: Security, args: &[String], scope: &str) {
+    if !security.is_hardened() {
+        return;
+    }
+    for arg in args {
+        if is_forbidden_arg(arg) {
+            eprintln!(
+                "warning: app.security = {:?} will reject insecure option {:?} in {scope} at install time",
+                security.as_str(),
+                arg
+            );
+        }
+    }
+}
+
+pub fn sha256_bytes(bytes: &[u8]) -> String {
+    format!("{:x}", Sha256::digest(bytes))
+}
+
+pub fn sha256_file(path: &Path) -> Result<String> {
+    let mut file =
+        File::open(path).with_context(|| format!("could not read {}", path.display()))?;
+    let mut digest = Sha256::new();
+    let mut buffer = [0u8; 64 * 1024];
+    loop {
+        let count = file.read(&mut buffer)?;
+        if count == 0 {
+            break;
+        }
+        digest.update(&buffer[..count]);
+    }
+    Ok(format!("{:x}", digest.finalize()))
+}
+
+pub fn parse_checksum(text: &str, source: &str) -> Result<String> {
+    let token = text.split_whitespace().next().unwrap_or("");
+    if token.len() != 64 || !token.chars().all(|character| character.is_ascii_hexdigit()) {
+        bail!("The checksum published at {source} is malformed");
+    }
+    Ok(token.to_ascii_lowercase())
+}
+
+pub fn fetch_sha256_sidecar(url: &str) -> Result<String> {
+    let response = ureq::get(url)
+        .call()
+        .map_err(|error| anyhow!("Could not fetch the checksum from {url}: {error}"))?;
+    let mut text = String::new();
+    response.into_reader().read_to_string(&mut text)?;
+    parse_checksum(&text, url)
+}
+
+pub fn download_verified(url: &str, destination: &Path, expected_sha256: &str) -> Result<()> {
+    validate_checksum(expected_sha256, "download")?;
+    let response = ureq::get(url)
+        .call()
+        .map_err(|error| anyhow!("Download of {url} failed: {error}"))?;
+    if let Some(parent) = destination.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let name = destination
+        .file_name()
+        .and_then(|value| value.to_str())
+        .unwrap_or("download");
+    let temporary = destination.with_file_name(format!(".{name}.tmp-{}", std::process::id()));
+    let mut reader = response.into_reader();
+    let mut file = File::create(&temporary)?;
+    let mut digest = Sha256::new();
+    let mut written = 0u64;
+    let mut buffer = [0u8; 64 * 1024];
+    loop {
+        let count = reader.read(&mut buffer)?;
+        if count == 0 {
+            break;
+        }
+        file.write_all(&buffer[..count])?;
+        digest.update(&buffer[..count]);
+        written += count as u64;
+    }
+    file.flush()?;
+    if written == 0 {
+        fs::remove_file(&temporary).ok();
+        bail!("Downloaded an empty file from {url}");
+    }
+    let actual = format!("{:x}", digest.finalize());
+    if actual != expected_sha256 {
+        fs::remove_file(&temporary).ok();
+        bail!("Checksum mismatch for {url}: expected {expected_sha256}, got {actual}");
+    }
+    if destination.exists() {
+        fs::remove_file(destination).ok();
+    }
+    fs::rename(&temporary, destination)?;
+    Ok(())
+}
+
+pub fn python_checksum_url(url: &str) -> String {
+    let mapped = url.replacen(
+        "https://releases.astral.sh/github/",
+        "https://github.com/astral-sh/",
+        1,
+    );
+    format!("{mapped}.sha256")
+}
+
+pub fn python_archive_name(url: &str) -> String {
+    let last = url
+        .split('?')
+        .next()
+        .unwrap_or(url)
+        .rsplit('/')
+        .next()
+        .unwrap_or("python.tar.gz");
+    last.replace("%2B", "+").replace("%2b", "+")
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PythonDownload {
+    pub key: String,
+    pub url: String,
+}
+
+fn uv_os_name() -> &'static str {
+    if cfg!(target_os = "macos") {
+        "macos"
+    } else if cfg!(target_os = "windows") {
+        "windows"
+    } else {
+        "linux"
+    }
+}
+
+fn uv_arch_name() -> &'static str {
+    match std::env::consts::ARCH {
+        "aarch64" => "aarch64",
+        "x86_64" => "x86_64",
+        "x86" => "x86",
+        "arm" => "armv7l",
+        other => other,
+    }
+}
+
+fn uv_libc_name() -> &'static str {
+    if cfg!(target_os = "linux") {
+        if crate::install::is_musl() {
+            "musl"
+        } else {
+            "gnu"
+        }
+    } else {
+        "none"
+    }
+}
+
+pub fn resolve_python_download(uv: &Path, version: &str) -> Result<PythonDownload> {
+    let output = Command::new(uv)
+        .args([
+            "python",
+            "list",
+            "--only-downloads",
+            "--all-versions",
+            "--show-urls",
+            "--output-format",
+            "json",
+            "--no-config",
+        ])
+        .output()
+        .context("could not run uv python list")?;
+    if !output.status.success() {
+        bail!(
+            "uv python list failed - exited with code {:?}",
+            output.status.code().unwrap_or(1)
+        );
+    }
+    let entries: Vec<serde_json::Value> =
+        serde_json::from_slice(&output.stdout).context("could not parse uv python list output")?;
+    let requested = version.trim().trim_start_matches('v');
+    let os = uv_os_name();
+    let arch = uv_arch_name();
+    let libc = uv_libc_name();
+    let mut found: Option<PythonDownload> = None;
+    for entry in entries {
+        let matches = entry["version"].as_str() == Some(requested)
+            && entry["os"].as_str() == Some(os)
+            && entry["arch"].as_str() == Some(arch)
+            && entry["libc"].as_str() == Some(libc)
+            && entry["implementation"].as_str() == Some("cpython")
+            && entry["variant"].as_str() == Some("default");
+        if !matches {
+            continue;
+        }
+        let (Some(key), Some(url)) = (entry["key"].as_str(), entry["url"].as_str()) else {
+            continue;
+        };
+        if url.is_empty() {
+            continue;
+        }
+        found = Some(PythonDownload {
+            key: key.to_string(),
+            url: url.to_string(),
+        });
+        break;
+    }
+    found.ok_or_else(|| {
+        anyhow!("could not resolve a pinned Python download for {requested} on {os}/{arch}/{libc}")
+    })
+}
+
+pub fn harden_directory(path: &Path) -> Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if path.exists() {
+            fs::set_permissions(path, fs::Permissions::from_mode(0o700))?;
+        }
+    }
+    let _ = path;
+    Ok(())
+}
+
+pub fn harden_file(path: &Path) -> Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = fs::metadata(path)?.permissions().mode();
+        fs::set_permissions(path, fs::Permissions::from_mode(mode & !0o022))?;
+    }
+    let _ = path;
+    Ok(())
+}
+
+pub const PYTHON_ENV_VARS: &[&str] = &[
+    "PYTHONPATH",
+    "PYTHONHOME",
+    "PYTHONSTARTUP",
+    "PYTHONUSERBASE",
+    "PYTHONINSPECT",
+    "PYTHONEXECUTABLE",
+    "PYTHONNOUSERSITE",
+    "PYTHONSAFEPATH",
+    "PYTHONWARNINGS",
+];
+
+pub fn python_env_keys() -> Vec<String> {
+    let mut keys: Vec<String> = std::env::vars_os()
+        .filter_map(|(key, _)| key.into_string().ok())
+        .filter(|key| key.starts_with("PYTHON"))
+        .collect();
+    keys.sort();
+    keys
+}
+
+pub fn scrub_process_python_env() {
+    for key in python_env_keys() {
+        std::env::remove_var(key);
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct DistManifest {
+    pub files: BTreeMap<String, String>,
+}
+
+impl DistManifest {
+    pub fn load(dist: &Path) -> Result<Self> {
+        let path = dist.join(DIST_MANIFEST);
+        let content = fs::read_to_string(&path)
+            .with_context(|| format!("could not read dist manifest at {}", path.display()))?;
+        let manifest: Self = serde_json::from_str(&content)
+            .with_context(|| format!("invalid dist manifest at {}", path.display()))?;
+        Ok(manifest)
+    }
+
+    pub fn write(&self, dist: &Path) -> Result<()> {
+        let content = serde_json::to_string_pretty(self)?;
+        fs::write(dist.join(DIST_MANIFEST), format!("{content}\n"))?;
+        Ok(())
+    }
+}
+
+fn relative_files(
+    root: &Path,
+    directory: &Path,
+    files: &mut BTreeMap<String, String>,
+) -> Result<()> {
+    let mut entries: Vec<_> = fs::read_dir(directory)
+        .with_context(|| format!("could not read {}", directory.display()))?
+        .collect::<std::result::Result<Vec<_>, _>>()?;
+    entries.sort_by_key(|entry| entry.file_name());
+    for entry in entries {
+        let path = entry.path();
+        let file_type = entry.file_type()?;
+        if file_type.is_dir() {
+            relative_files(root, &path, files)?;
+        } else {
+            let relative = path
+                .strip_prefix(root)
+                .map_err(|_| anyhow!("could not relativize {}", path.display()))?
+                .to_string_lossy()
+                .replace('\\', "/");
+            if relative == DIST_MANIFEST {
+                continue;
+            }
+            files.insert(relative, sha256_file(&path)?);
+        }
+    }
+    Ok(())
+}
+
+pub fn write_dist_manifest(dist: &Path) -> Result<DistManifest> {
+    let mut files = BTreeMap::new();
+    relative_files(dist, dist, &mut files)?;
+    let manifest = DistManifest { files };
+    manifest.write(dist)?;
+    Ok(manifest)
+}
+
+pub fn verify_dist_manifest(installed: &Path, manifest: &DistManifest) -> Result<()> {
+    let mut actual = BTreeMap::new();
+    relative_files(installed, installed, &mut actual)?;
+    for (relative, expected) in &manifest.files {
+        match actual.get(relative) {
+            Some(found) if found == expected => {}
+            Some(_) => bail!("installed application file has been modified: {relative}"),
+            None => bail!("installed application file is missing: {relative}"),
+        }
+    }
+    for relative in actual.keys() {
+        if !manifest.files.contains_key(relative) {
+            bail!("installed application contains an unexpected file: {relative}");
+        }
+    }
+    Ok(())
+}
+
+pub fn verify_installed_dist(installed: &Path, trusted: &Path) -> Result<()> {
+    let trusted_manifest = DistManifest::load(trusted)?;
+    verify_dist_manifest(installed, &trusted_manifest)?;
+    let installed_manifest = installed.join(DIST_MANIFEST);
+    let trusted_manifest_path = trusted.join(DIST_MANIFEST);
+    if !installed_manifest.is_file() {
+        bail!("installed application is missing its integrity manifest");
+    }
+    if fs::read(&installed_manifest)? != fs::read(&trusted_manifest_path)? {
+        bail!("installed application integrity manifest does not match the launcher payload");
+    }
+    Ok(())
+}
+
+pub fn write_bytes_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let mut file = File::create(path)?;
+    file.write_all(bytes)?;
+    file.flush()?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_root(name: &str) -> Result<PathBuf, Box<dyn std::error::Error>> {
+        let root =
+            std::env::temp_dir().join(format!("ivaldi-security-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root)?;
+        Ok(root)
+    }
+
+    #[test]
+    fn rejects_insecure_flags_only_when_hardened() -> Result<(), Box<dyn std::error::Error>> {
+        let args = vec!["--allow-insecure-host=example.com".to_string()];
+        assert!(validate_security_args(Security::Default, &args, "uv.install_args").is_ok());
+        assert!(validate_security_args(Security::Secure, &args, "uv.install_args").is_err());
+        assert!(validate_security_args(Security::Strict, &args, "uv.install_args").is_err());
+        let native = vec!["--native-tls".to_string()];
+        assert!(validate_security_args(Security::Secure, &native, "uv.build_args").is_err());
+        let safe = vec!["--compile-bytecode".to_string(), "-q".to_string()];
+        assert!(validate_security_args(Security::Strict, &safe, "uv.install_args").is_ok());
+        warn_security_args(Security::Secure, &args, "uv.install_args");
+        Ok(())
+    }
+
+    #[test]
+    fn validates_checksums_and_python_urls() -> Result<(), Box<dyn std::error::Error>> {
+        let checksum = "a".repeat(64);
+        assert_eq!(
+            parse_checksum(&format!("{checksum}  file.tar.gz\n"), "test")?,
+            checksum
+        );
+        assert!(parse_checksum("nonsense", "test").is_err());
+        let url = "https://releases.astral.sh/github/python-build-standalone/releases/download/20260602/cpython-3.14.5%2B20260602-aarch64-apple-darwin-install_only_stripped.tar.gz";
+        assert_eq!(
+            python_checksum_url(url),
+            "https://github.com/astral-sh/python-build-standalone/releases/download/20260602/cpython-3.14.5%2B20260602-aarch64-apple-darwin-install_only_stripped.tar.gz.sha256"
+        );
+        assert_eq!(
+            python_archive_name(url),
+            "cpython-3.14.5+20260602-aarch64-apple-darwin-install_only_stripped.tar.gz"
+        );
+        assert!(artifact_path(Path::new("/dist"), "../escape").is_err());
+        assert!(artifact_path(Path::new("/dist"), "uv.tar.gz").is_ok());
+        Ok(())
+    }
+
+    #[test]
+    fn round_trips_manifests_and_detects_tampering() -> Result<(), Box<dyn std::error::Error>> {
+        let root = temp_root("manifest")?;
+        let dist = root.join("dist");
+        fs::create_dir_all(dist.join("sub"))?;
+        fs::write(dist.join("a.txt"), b"alpha")?;
+        fs::write(dist.join("sub/b.txt"), b"beta")?;
+
+        let manifest = write_dist_manifest(&dist)?;
+        assert_eq!(manifest.files.len(), 2);
+        verify_dist_manifest(&dist, &manifest)?;
+
+        let installed = root.join("installed");
+        fs::create_dir_all(&installed)?;
+        fs::copy(dist.join("a.txt"), installed.join("a.txt"))?;
+        fs::create_dir_all(installed.join("sub"))?;
+        fs::copy(dist.join("sub/b.txt"), installed.join("sub/b.txt"))?;
+        fs::copy(dist.join(DIST_MANIFEST), installed.join(DIST_MANIFEST))?;
+        verify_installed_dist(&installed, &dist)?;
+
+        fs::write(installed.join("a.txt"), b"tampered")?;
+        assert!(verify_installed_dist(&installed, &dist).is_err());
+        fs::write(installed.join("a.txt"), b"alpha")?;
+        fs::write(installed.join("extra.txt"), b"extra")?;
+        assert!(verify_installed_dist(&installed, &dist).is_err());
+        fs::remove_file(installed.join("extra.txt"))?;
+        verify_installed_dist(&installed, &dist)?;
+
+        let security = SecurityManifest {
+            security: "secure".to_string(),
+            uv: Some(ArtifactPin {
+                release: "uv.tar.gz".to_string(),
+                sha256: "b".repeat(64),
+                embedded: None,
+            }),
+            python: Some(PythonPin {
+                key: "cpython-3.14.5-macos-aarch64-none".to_string(),
+                url: "https://example.test/python.tar.gz".to_string(),
+                sha256: "c".repeat(64),
+                embedded: Some("python.tar.gz".to_string()),
+            }),
+        };
+        security.write(&dist)?;
+        let loaded = SecurityManifest::load(&dist)?;
+        assert_eq!(loaded, security);
+        fs::remove_dir_all(root).ok();
+        Ok(())
+    }
+}
