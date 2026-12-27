@@ -1606,7 +1606,19 @@ mod tests {
         settings.config.security = crate::config::Security::Secure;
         settings.config.uv.version = "1.0".to_string();
 
-        let archive_bytes = tar_gz_archive(&[("top/uv", b"hi", 0o755), ("top/uvx", b"hi", 0o755)])?;
+        let suffix = if cfg!(target_os = "windows") {
+            ".exe"
+        } else {
+            ""
+        };
+        let uv_name = format!("uv{suffix}");
+        let uvx_name = format!("uvx{suffix}");
+        let uv_entry = format!("top/{uv_name}");
+        let uvx_entry = format!("top/{uvx_name}");
+        let archive_bytes = tar_gz_archive(&[
+            (uv_entry.as_str(), &b"hi"[..], 0o755),
+            (uvx_entry.as_str(), &b"hi"[..], 0o755),
+        ])?;
         let digest = format!("{:x}", Sha256::digest(&archive_bytes));
         let release = "uv-aarch64-apple-darwin.tar.gz".to_string();
         // Only the archive is served: a sidecar fetch would be refused, so success proves the
@@ -1625,8 +1637,8 @@ mod tests {
         .write(&settings.dist)?;
 
         install_uv(&settings)?;
-        assert!(settings.bin.join("uv").is_file());
-        assert!(settings.bin.join("uvx").is_file());
+        assert!(settings.bin.join(&uv_name).is_file());
+        assert!(settings.bin.join(&uvx_name).is_file());
         assert!(!settings.app.join(&release).exists());
         fs::remove_dir_all(root).ok();
         Ok(())
