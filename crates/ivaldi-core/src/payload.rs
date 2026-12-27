@@ -335,7 +335,6 @@ mod success_tests {
         assert!(first.join("dist/ivaldi.toml").is_file());
         let second = extract_payload_with_cache(&exe, &cache)?;
         assert_eq!(first, second);
-        let _ = extract_payload(&exe);
         fs::remove_dir_all(root).ok();
         Ok(())
     }
