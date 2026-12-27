@@ -92,6 +92,24 @@ fn venv_site_packages(settings: &Settings, major: &str, minor: &str) -> PathBuf 
     }
 }
 
+fn venv_python(venv: &Path, major: &str, minor: &str) -> Option<PathBuf> {
+    let candidates: Vec<PathBuf> = if cfg!(target_os = "windows") {
+        vec![
+            venv.join("Scripts")
+                .join(format!("python{major}.{minor}.exe")),
+            venv.join("Scripts").join("python3.exe"),
+            venv.join("Scripts").join("python.exe"),
+        ]
+    } else {
+        vec![
+            venv.join("bin").join(format!("python{major}.{minor}")),
+            venv.join("bin").join("python3"),
+            venv.join("bin").join("python"),
+        ]
+    };
+    candidates.into_iter().find(|path| path.is_file())
+}
+
 fn candidate_base_roots(settings: &Settings, major: &str, minor: &str) -> Vec<PathBuf> {
     let mut roots = Vec::new();
     let pyvenv = settings.venv.join("pyvenv.cfg");
@@ -204,13 +222,22 @@ fn run_executor(settings: &Settings, args: &[String], executable: &Path) -> Resu
         .canonicalize()
         .unwrap_or_else(|_| settings.app.clone());
     let site_packages = site_packages.canonicalize().unwrap_or(site_packages);
+    let python = venv_python(&venv_root, &major, &minor).ok_or_else(|| {
+        anyhow!(
+            "could not locate the Python interpreter in {}",
+            venv_root.display()
+        )
+    })?;
 
     let script = build_bootstrap_script(
-        &launcher,
-        &venv_root,
-        &base_root,
-        &site_packages,
-        &app_root,
+        &BootstrapLayout {
+            launcher: &launcher,
+            executable: &python,
+            venv: &venv_root,
+            base: &base_root,
+            site_packages: &site_packages,
+            app_dir: &app_root,
+        },
         &settings.config.app.entrypoint,
         args,
     )?;
@@ -219,6 +246,8 @@ fn run_executor(settings: &Settings, args: &[String], executable: &Path) -> Resu
 
     // CPython uses PYTHONHOME during initialization to locate the base stdlib.
     std::env::set_var("PYTHONHOME", &base_root);
+    // sys.executable must be a real Python interpreter, so expose the launcher separately.
+    std::env::set_var("IVALDI_LAUNCHER", &launcher);
 
     #[cfg(unix)]
     let library = unsafe {
@@ -265,21 +294,27 @@ fn run_executor(settings: &Settings, args: &[String], executable: &Path) -> Resu
     }
 }
 
+struct BootstrapLayout<'a> {
+    launcher: &'a Path,
+    executable: &'a Path,
+    venv: &'a Path,
+    base: &'a Path,
+    site_packages: &'a Path,
+    app_dir: &'a Path,
+}
+
 fn build_bootstrap_script(
-    launcher: &Path,
-    venv: &Path,
-    base: &Path,
-    site_packages: &Path,
-    app_dir: &Path,
+    layout: &BootstrapLayout,
     entrypoint: &str,
     args: &[String],
 ) -> Result<String> {
     let literal = |value: &str| -> Result<String> { Ok(serde_json::to_string(value)?) };
-    let launcher = literal(&launcher.to_string_lossy())?;
-    let venv = literal(&venv.to_string_lossy())?;
-    let base = literal(&base.to_string_lossy())?;
-    let site_packages = literal(&site_packages.to_string_lossy())?;
-    let app_dir = literal(&app_dir.to_string_lossy())?;
+    let launcher = literal(&layout.launcher.to_string_lossy())?;
+    let executable = literal(&layout.executable.to_string_lossy())?;
+    let venv = literal(&layout.venv.to_string_lossy())?;
+    let base = literal(&layout.base.to_string_lossy())?;
+    let site_packages = literal(&layout.site_packages.to_string_lossy())?;
+    let app_dir = literal(&layout.app_dir.to_string_lossy())?;
     let entrypoint = literal(entrypoint)?;
     let args = serde_json::to_string(args)?;
 
@@ -289,7 +324,8 @@ import os
 import sys
 import importlib
 
-sys.executable = {launcher}
+sys.executable = {executable}
+os.environ["IVALDI_LAUNCHER"] = {launcher}
 sys.prefix = {venv}
 sys.exec_prefix = {venv}
 sys.base_prefix = {base}
@@ -356,15 +392,19 @@ mod tests {
         assert_eq!(command[0], "/venv/bin/python");
         assert!(command.contains(&"pkg".to_string()));
         let script = build_bootstrap_script(
-            Path::new("/launcher"),
-            Path::new("/venv"),
-            Path::new("/base"),
-            Path::new("/venv/lib/site-packages"),
-            Path::new("/app"),
+            &BootstrapLayout {
+                launcher: Path::new("/launcher"),
+                executable: Path::new("/venv/bin/python"),
+                venv: Path::new("/venv"),
+                base: Path::new("/base"),
+                site_packages: Path::new("/venv/lib/site-packages"),
+                app_dir: Path::new("/app"),
+            },
             "pkg:main",
             &["arg".to_string()],
         )?;
-        assert!(script.contains("sys.executable = \"/launcher\""));
+        assert!(script.contains("sys.executable = \"/venv/bin/python\""));
+        assert!(script.contains("os.environ[\"IVALDI_LAUNCHER\"] = \"/launcher\""));
         assert!(script.contains("entrypoint = \"pkg:main\""));
         assert_eq!(version_parts("3.14.5"), ("3".to_string(), "14".to_string()));
         Ok(())
@@ -459,7 +499,17 @@ mod executor_tests {
         let site = venv.join("lib/python3.14/site-packages");
         std::fs::create_dir_all(&site)?;
         std::fs::create_dir_all(&app)?;
-        std::fs::write(site.join("demo_mod.py"), "def main():\n    return 7\n")?;
+        std::fs::create_dir_all(venv.join("bin"))?;
+        let venv_python = venv.join("bin/python3.14");
+        std::os::unix::fs::symlink(&managed_python, &venv_python)?;
+        let expected_executable = venv.canonicalize()?.join("bin/python3.14");
+        std::fs::write(
+            site.join("demo_mod.py"),
+            format!(
+                "import os\nimport sys\n\ndef main():\n    assert sys.executable == {executable:?}\n    assert os.environ[\"IVALDI_LAUNCHER\"].endswith(\"launcher\")\n    return 7\n",
+                executable = expected_executable.to_string_lossy(),
+            ),
+        )?;
         std::fs::write(
             venv.join("pyvenv.cfg"),
             format!(
