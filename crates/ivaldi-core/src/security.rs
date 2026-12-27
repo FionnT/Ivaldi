@@ -11,6 +11,8 @@ use crate::config::Security;
 
 pub const SECURITY_MANIFEST: &str = ".ivaldi-security.json";
 pub const DIST_MANIFEST: &str = ".ivaldi-dist-manifest.json";
+pub const RUNTIME_MANIFEST: &str = ".ivaldi-runtime-manifest.json";
+pub const RUNTIME_CACHE_DIR: &str = "cache";
 pub const REQUIREMENTS_FILE: &str = ".ivaldi-requirements.txt";
 pub const ARTIFACTS_DIR: &str = ".ivaldi-artifacts";
 /// Added to the payload archive by assembly (native metadata), not part of the built dist.
@@ -89,7 +91,7 @@ impl SecurityManifest {
     }
 
     pub fn validate(&self) -> Result<()> {
-        if !matches!(self.security.as_str(), "default" | "secure" | "strict") {
+        if !matches!(self.security.as_str(), "default" | "install" | "runtime") {
             bail!(
                 "invalid app.security value in manifest: {:?}",
                 self.security
@@ -209,18 +211,8 @@ pub fn sha256_bytes(bytes: &[u8]) -> String {
 }
 
 pub fn sha256_file(path: &Path) -> Result<String> {
-    let mut file =
-        File::open(path).with_context(|| format!("could not read {}", path.display()))?;
-    let mut digest = Sha256::new();
-    let mut buffer = [0u8; 64 * 1024];
-    loop {
-        let count = file.read(&mut buffer)?;
-        if count == 0 {
-            break;
-        }
-        digest.update(&buffer[..count]);
-    }
-    Ok(format!("{:x}", digest.finalize()))
+    let bytes = fs::read(path).with_context(|| format!("could not read {}", path.display()))?;
+    Ok(sha256_bytes(&bytes))
 }
 
 pub fn parse_checksum(text: &str, source: &str) -> Result<String> {
@@ -575,6 +567,8 @@ pub fn scrub_process_python_env() {
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct DistManifest {
     pub files: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub symlinks: BTreeMap<String, String>,
 }
 
 impl DistManifest {
@@ -587,17 +581,69 @@ impl DistManifest {
         Ok(manifest)
     }
 
+    pub fn load_runtime(app: &Path) -> Result<Self> {
+        let path = app.join(RUNTIME_MANIFEST);
+        let content = fs::read_to_string(&path)
+            .with_context(|| format!("could not read runtime manifest at {}", path.display()))?;
+        let manifest: Self = serde_json::from_str(&content)
+            .with_context(|| format!("invalid runtime manifest at {}", path.display()))?;
+        Ok(manifest)
+    }
+
     pub fn write(&self, dist: &Path) -> Result<()> {
         let content = serde_json::to_string_pretty(self)?;
         fs::write(dist.join(DIST_MANIFEST), format!("{content}\n"))?;
         Ok(())
     }
+
+    pub fn write_runtime(&self, app: &Path) -> Result<()> {
+        let content = serde_json::to_string_pretty(self)?;
+        fs::write(app.join(RUNTIME_MANIFEST), format!("{content}\n"))?;
+        Ok(())
+    }
 }
 
-fn relative_files(
+fn is_bytecode_path(relative: &str) -> bool {
+    relative.split('/').any(|part| part == "__pycache__")
+        || relative.to_ascii_lowercase().ends_with(".pyc")
+        || relative.to_ascii_lowercase().ends_with(".pyo")
+}
+
+fn path_ignored(relative: &str, ignore_prefixes: &[&str]) -> bool {
+    ignore_prefixes.iter().any(|prefix| {
+        relative == *prefix
+            || relative
+                .strip_prefix(prefix)
+                .is_some_and(|rest| rest.starts_with('/'))
+    })
+}
+
+fn relative_entries(
     root: &Path,
     directory: &Path,
-    files: &mut BTreeMap<String, String>,
+    ignore_prefixes: &[&str],
+    ignore_bytecode: bool,
+) -> Result<(BTreeMap<String, String>, BTreeMap<String, String>)> {
+    let mut paths = Vec::new();
+    let mut symlinks = BTreeMap::new();
+    collect_entries(
+        root,
+        directory,
+        &mut paths,
+        &mut symlinks,
+        ignore_prefixes,
+        ignore_bytecode,
+    )?;
+    Ok((hash_entries(&paths)?, symlinks))
+}
+
+fn collect_entries(
+    root: &Path,
+    directory: &Path,
+    paths: &mut Vec<(String, PathBuf)>,
+    symlinks: &mut BTreeMap<String, String>,
+    ignore_prefixes: &[&str],
+    ignore_bytecode: bool,
 ) -> Result<()> {
     let mut entries: Vec<_> = fs::read_dir(directory)
         .with_context(|| format!("could not read {}", directory.display()))?
@@ -605,32 +651,98 @@ fn relative_files(
     entries.sort_by_key(|entry| entry.file_name());
     for entry in entries {
         let path = entry.path();
+        let relative = path
+            .strip_prefix(root)
+            .map_err(|_| anyhow!("could not relativize {}", path.display()))?
+            .to_string_lossy()
+            .replace('\\', "/");
+        if path_ignored(&relative, ignore_prefixes)
+            || (ignore_bytecode && is_bytecode_path(&relative))
+        {
+            continue;
+        }
         let file_type = entry.file_type()?;
         if file_type.is_dir() {
-            relative_files(root, &path, files)?;
+            collect_entries(
+                root,
+                &path,
+                paths,
+                symlinks,
+                ignore_prefixes,
+                ignore_bytecode,
+            )?;
         } else if file_type.is_symlink() {
-            // Payload extraction drops symlinks, so they are neither copied nor verifiable.
-            continue;
+            let target = fs::read_link(&path)?;
+            symlinks.insert(relative, target.to_string_lossy().into_owned());
+        } else if file_type.is_file() {
+            paths.push((relative, path));
         } else {
-            let relative = path
-                .strip_prefix(root)
-                .map_err(|_| anyhow!("could not relativize {}", path.display()))?
-                .to_string_lossy()
-                .replace('\\', "/");
-            if relative == DIST_MANIFEST || relative == METADATA_FILE {
-                continue;
-            }
-            files.insert(relative, sha256_file(&path)?);
+            bail!("unsupported file type in {}: {relative}", root.display());
         }
     }
     Ok(())
 }
 
+fn hash_entries(paths: &[(String, PathBuf)]) -> Result<BTreeMap<String, String>> {
+    if paths.len() < 8 {
+        let mut hashed = BTreeMap::new();
+        for (relative, path) in paths {
+            hashed.insert(relative.clone(), sha256_file(path)?);
+        }
+        return Ok(hashed);
+    }
+    let workers = std::thread::available_parallelism()
+        .map(std::num::NonZeroUsize::get)
+        .unwrap_or(1)
+        .min(paths.len());
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let mut results = std::thread::scope(|scope| {
+        let mut handles = Vec::with_capacity(workers);
+        for _ in 0..workers {
+            handles.push(scope.spawn(|| {
+                let mut local: Vec<(usize, Result<String>)> = Vec::new();
+                loop {
+                    let index = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    let Some((_, path)) = paths.get(index) else {
+                        break;
+                    };
+                    local.push((index, sha256_file(path)));
+                }
+                local
+            }));
+        }
+        let mut collected: Vec<(usize, Result<String>)> = Vec::with_capacity(paths.len());
+        for handle in handles {
+            match handle.join() {
+                Ok(local) => collected.extend(local),
+                Err(_) => return Err(anyhow!("file hashing worker thread panicked")),
+            }
+        }
+        Ok::<_, anyhow::Error>(collected)
+    })?;
+    results.sort_by_key(|(index, _)| *index);
+    let mut hashed = BTreeMap::new();
+    for (index, result) in results {
+        let hash = result?;
+        if let Some((relative, _)) = paths.get(index) {
+            hashed.insert(relative.clone(), hash);
+        }
+    }
+    Ok(hashed)
+}
+
 pub fn write_dist_manifest(dist: &Path) -> Result<DistManifest> {
-    let mut files = BTreeMap::new();
-    relative_files(dist, dist, &mut files)?;
-    let manifest = DistManifest { files };
+    let (files, symlinks) = relative_entries(dist, dist, &[DIST_MANIFEST, METADATA_FILE], false)?;
+    let manifest = DistManifest { files, symlinks };
     manifest.write(dist)?;
+    Ok(manifest)
+}
+
+pub fn write_runtime_manifest(app: &Path) -> Result<DistManifest> {
+    let (files, symlinks) =
+        relative_entries(app, app, &[RUNTIME_MANIFEST, RUNTIME_CACHE_DIR], true)?;
+    let manifest = DistManifest { files, symlinks };
+    manifest.write_runtime(app)?;
     Ok(manifest)
 }
 
@@ -643,32 +755,60 @@ pub fn verify_dist_manifest_excluding(
     manifest: &DistManifest,
     ignore_prefixes: &[&str],
 ) -> Result<()> {
-    let mut actual = BTreeMap::new();
-    relative_files(installed, installed, &mut actual)?;
+    verify_tree(
+        installed,
+        manifest,
+        &[DIST_MANIFEST, METADATA_FILE],
+        ignore_prefixes,
+        false,
+    )
+}
+
+fn verify_tree(
+    root: &Path,
+    manifest: &DistManifest,
+    scan_ignore: &[&str],
+    compare_ignore: &[&str],
+    ignore_bytecode: bool,
+) -> Result<()> {
+    let (files, symlinks) = relative_entries(root, root, scan_ignore, ignore_bytecode)?;
     let ignored = |relative: &str| {
-        ignore_prefixes.iter().any(|prefix| {
-            relative == *prefix
-                || relative
-                    .strip_prefix(prefix)
-                    .is_some_and(|rest| rest.starts_with('/'))
-        })
+        path_ignored(relative, compare_ignore) || (ignore_bytecode && is_bytecode_path(relative))
     };
     for (relative, expected) in &manifest.files {
         if ignored(relative) {
             continue;
         }
-        match actual.get(relative) {
+        match files.get(relative) {
             Some(found) if found == expected => {}
             Some(_) => bail!("installed application file has been modified: {relative}"),
             None => bail!("installed application file is missing: {relative}"),
         }
     }
-    for relative in actual.keys() {
+    for relative in files.keys() {
         if ignored(relative) {
             continue;
         }
         if !manifest.files.contains_key(relative) {
             bail!("installed application contains an unexpected file: {relative}");
+        }
+    }
+    for (relative, expected) in &manifest.symlinks {
+        if ignored(relative) {
+            continue;
+        }
+        match symlinks.get(relative) {
+            Some(found) if found == expected => {}
+            Some(_) => bail!("installed application symlink has been modified: {relative}"),
+            None => bail!("installed application symlink is missing: {relative}"),
+        }
+    }
+    for relative in symlinks.keys() {
+        if ignored(relative) {
+            continue;
+        }
+        if !manifest.symlinks.contains_key(relative) {
+            bail!("installed application contains an unexpected symlink: {relative}");
         }
     }
     Ok(())
@@ -699,6 +839,44 @@ pub fn verify_installed_runtime(installed: &Path, trusted: &Path) -> Result<()> 
     verify_dist_manifest_excluding(installed, &manifest, &[ARTIFACTS_DIR])
 }
 
+/// Verify the installed runtime against the install-time runtime manifest, covering the
+/// virtual environment, managed Python, uv binaries, and the installed dist.
+pub fn verify_runtime_manifest(app: &Path) -> Result<()> {
+    let manifest = DistManifest::load_runtime(app)?;
+    verify_tree(
+        app,
+        &manifest,
+        &[RUNTIME_MANIFEST, RUNTIME_CACHE_DIR],
+        &[RUNTIME_MANIFEST, RUNTIME_CACHE_DIR],
+        true,
+    )
+}
+
+/// Full strict-mode verification of the installed application: the installed dist must match
+/// the launcher payload manifest, and every installed runtime file must match the install-time
+/// runtime manifest.
+pub fn verify_installed_application(
+    app: &Path,
+    installed_dist: &Path,
+    trusted_dist: &Path,
+) -> Result<()> {
+    verify_installed_runtime(installed_dist, trusted_dist)?;
+    verify_runtime_manifest(app)
+}
+
+/// Verify the installed runtime for runtime mode, using the bundled dist at
+/// `<settings.location>/dist` as the trusted reference.
+pub fn verify_runtime(settings: &crate::paths::Settings) -> Result<()> {
+    if !settings.config.security.is_runtime() {
+        return Ok(());
+    }
+    verify_installed_application(
+        &settings.app,
+        &settings.dist,
+        &settings.location.join("dist"),
+    )
+}
+
 pub fn write_bytes_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
@@ -722,23 +900,110 @@ mod tests {
     }
 
     #[test]
+    fn parallel_runtime_manifest_verification_detects_tampering(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let root = temp_root("parallel")?;
+        let app = root.join("app");
+        fs::create_dir_all(app.join("venv/pkg"))?;
+        for index in 0..16 {
+            fs::write(
+                app.join(format!("venv/pkg/mod{index}.py")),
+                format!("value = {index}"),
+            )?;
+        }
+        let manifest = write_runtime_manifest(&app)?;
+        assert_eq!(manifest.files.len(), 16);
+        verify_runtime_manifest(&app)?;
+        fs::write(app.join("venv/pkg/mod7.py"), "tampered")?;
+        assert!(verify_runtime_manifest(&app).is_err());
+        fs::remove_dir_all(root).ok();
+        Ok(())
+    }
+
+    #[test]
+    fn runtime_manifest_covers_installed_runtime() -> Result<(), Box<dyn std::error::Error>> {
+        let root = temp_root("runtime-manifest")?;
+        let app = root.join("app");
+        fs::create_dir_all(app.join("dist"))?;
+        fs::create_dir_all(app.join("venv/bin"))?;
+        fs::create_dir_all(app.join("bin"))?;
+        fs::create_dir_all(app.join("cache"))?;
+        fs::write(app.join("dist/ivaldi.toml"), "config")?;
+        fs::write(app.join("venv/lib.py"), "print('app')")?;
+        fs::write(app.join("bin/uv"), "uv")?;
+        fs::write(app.join("cache/transient"), "cache")?;
+        #[cfg(unix)]
+        std::os::unix::fs::symlink("../bin/uv", app.join("venv/bin/python"))?;
+
+        fs::create_dir_all(app.join("venv/__pycache__"))?;
+        fs::write(app.join("venv/__pycache__/lib.cpython-315.pyc"), "bytecode")?;
+        fs::write(app.join("venv/stale.pyo"), "bytecode")?;
+        let manifest = write_runtime_manifest(&app)?;
+        assert!(!manifest.files.contains_key(RUNTIME_MANIFEST));
+        assert!(!manifest.files.keys().any(|key| key.starts_with("cache/")));
+        assert!(!manifest.files.keys().any(|key| is_bytecode_path(key)));
+        #[cfg(unix)]
+        assert!(manifest.symlinks.contains_key("venv/bin/python"));
+        verify_runtime_manifest(&app)?;
+
+        // Runtime cache writes and bytecode do not invalidate the manifest.
+        fs::write(app.join("cache/transient"), "changed")?;
+        fs::write(app.join("cache/new-entry"), "new")?;
+        fs::write(
+            app.join("venv/__pycache__/lib.cpython-315.pyc"),
+            "new bytecode",
+        )?;
+        fs::write(app.join("venv/__pycache__/other.pyc"), "more bytecode")?;
+        verify_runtime_manifest(&app)?;
+
+        fs::write(app.join("venv/lib.py"), "print('tampered')")?;
+        assert!(verify_runtime_manifest(&app).is_err());
+        fs::write(app.join("venv/lib.py"), "print('app')")?;
+        verify_runtime_manifest(&app)?;
+
+        fs::write(app.join("venv/extra.py"), "print('extra')")?;
+        assert!(verify_runtime_manifest(&app).is_err());
+        fs::remove_file(app.join("venv/extra.py"))?;
+        verify_runtime_manifest(&app)?;
+
+        #[cfg(unix)]
+        {
+            fs::remove_file(app.join("venv/bin/python"))?;
+            assert!(verify_runtime_manifest(&app).is_err());
+            std::os::unix::fs::symlink("../lib.py", app.join("venv/bin/python"))?;
+            assert!(verify_runtime_manifest(&app).is_err());
+            fs::remove_file(app.join("venv/bin/python"))?;
+            std::os::unix::fs::symlink("../bin/uv", app.join("venv/bin/python"))?;
+            std::os::unix::fs::symlink("lib.py", app.join("venv/extra-link.py"))?;
+            assert!(verify_runtime_manifest(&app).is_err());
+            fs::remove_file(app.join("venv/extra-link.py"))?;
+            verify_runtime_manifest(&app)?;
+        }
+
+        fs::remove_file(app.join(RUNTIME_MANIFEST))?;
+        assert!(verify_runtime_manifest(&app).is_err());
+        fs::remove_dir_all(root).ok();
+        Ok(())
+    }
+
+    #[test]
     fn rejects_insecure_flags_only_when_hardened() -> Result<(), Box<dyn std::error::Error>> {
         let args = vec!["--allow-insecure-host=example.com".to_string()];
         assert!(validate_security_args(Security::Default, &args, "uv.install_args").is_ok());
-        assert!(validate_security_args(Security::Secure, &args, "uv.install_args").is_err());
-        assert!(validate_security_args(Security::Strict, &args, "uv.install_args").is_err());
+        assert!(validate_security_args(Security::Install, &args, "uv.install_args").is_err());
+        assert!(validate_security_args(Security::Runtime, &args, "uv.install_args").is_err());
         let native = vec!["--native-tls".to_string()];
-        assert!(validate_security_args(Security::Secure, &native, "uv.build_args").is_err());
+        assert!(validate_security_args(Security::Install, &native, "uv.build_args").is_err());
         for bypass in ["--no-verify-hashes", "--no-verify-hashes=true"] {
             let args = vec![bypass.to_string()];
             assert!(
-                validate_security_args(Security::Strict, &args, "uv.install_args").is_err(),
+                validate_security_args(Security::Runtime, &args, "uv.install_args").is_err(),
                 "expected {bypass:?} to be rejected"
             );
         }
         let safe = vec!["--compile-bytecode".to_string(), "-q".to_string()];
-        assert!(validate_security_args(Security::Strict, &safe, "uv.install_args").is_ok());
-        warn_security_args(Security::Secure, &args, "uv.install_args");
+        assert!(validate_security_args(Security::Runtime, &safe, "uv.install_args").is_ok());
+        warn_security_args(Security::Install, &args, "uv.install_args");
         assert!(is_tls_env_var("UV_INSECURE_HOST"));
         assert!(is_tls_env_var("pip_trusted_host"));
         assert!(!is_tls_env_var("PATH"));
@@ -839,6 +1104,11 @@ mod tests {
         assert_eq!(manifest.files.len(), 2);
         assert!(!manifest.files.contains_key(METADATA_FILE));
         assert!(!manifest.files.contains_key("link.txt"));
+        #[cfg(unix)]
+        assert_eq!(
+            manifest.symlinks.get("link.txt").map(String::as_str),
+            Some("a.txt")
+        );
         verify_dist_manifest(&dist, &manifest)?;
 
         let installed = root.join("installed");
@@ -848,7 +1118,23 @@ mod tests {
         fs::copy(dist.join("sub/b.txt"), installed.join("sub/b.txt"))?;
         fs::copy(dist.join(DIST_MANIFEST), installed.join(DIST_MANIFEST))?;
         fs::copy(dist.join(METADATA_FILE), installed.join(METADATA_FILE))?;
+        #[cfg(unix)]
+        std::os::unix::fs::symlink("a.txt", installed.join("link.txt"))?;
         verify_installed_dist(&installed, &dist)?;
+
+        #[cfg(unix)]
+        {
+            fs::remove_file(installed.join("link.txt"))?;
+            assert!(verify_installed_dist(&installed, &dist).is_err());
+            std::os::unix::fs::symlink("sub/b.txt", installed.join("link.txt"))?;
+            assert!(verify_installed_dist(&installed, &dist).is_err());
+            std::os::unix::fs::symlink("extra.txt", installed.join("extra-link.txt"))?;
+            assert!(verify_installed_dist(&installed, &dist).is_err());
+            fs::remove_file(installed.join("extra-link.txt"))?;
+            fs::remove_file(installed.join("link.txt"))?;
+            std::os::unix::fs::symlink("a.txt", installed.join("link.txt"))?;
+            verify_installed_dist(&installed, &dist)?;
+        }
 
         fs::write(installed.join("a.txt"), b"tampered")?;
         assert!(verify_installed_dist(&installed, &dist).is_err());
@@ -876,7 +1162,7 @@ mod tests {
         assert!(manifest.files.contains_key(".ivaldi-artifacts/uv.tar.gz"));
 
         let security = SecurityManifest {
-            security: "secure".to_string(),
+            security: "install".to_string(),
             uv: Some(ArtifactPin {
                 release: "uv.tar.gz".to_string(),
                 sha256: "b".repeat(64),
@@ -929,7 +1215,7 @@ mod tests {
         assert!(SecurityManifest::load(&missing).is_err());
 
         let valid = SecurityManifest {
-            security: "secure".to_string(),
+            security: "install".to_string(),
             uv: None,
             python: None,
         };

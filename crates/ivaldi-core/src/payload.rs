@@ -206,6 +206,30 @@ fn extract_tar_gz(bytes: &[u8], destination: &Path) -> Result<()> {
                     let _ = fs::set_permissions(&target, fs::Permissions::from_mode(mode));
                 }
             }
+            tar::EntryType::Symlink => {
+                let link = entry
+                    .link_name()?
+                    .ok_or_else(|| anyhow!("payload archive symlink is missing a target"))?;
+                if link.is_absolute()
+                    || link.components().any(|component| {
+                        matches!(
+                            component,
+                            Component::ParentDir | Component::RootDir | Component::Prefix(_)
+                        )
+                    })
+                {
+                    bail!(
+                        "payload archive contains an unsafe symlink target: {}",
+                        link.display()
+                    );
+                }
+                #[cfg(unix)]
+                std::os::unix::fs::symlink(&link, &target)?;
+                #[cfg(windows)]
+                std::os::windows::fs::symlink_file(&link, &target)?;
+                #[cfg(not(any(unix, windows)))]
+                bail!("payload archive contains a symlink, which is unsupported on this platform");
+            }
             _ => {}
         }
     }
@@ -489,7 +513,7 @@ mod success_tests {
         let _ = fs::remove_dir_all(&root);
         fs::create_dir_all(&root)?;
 
-        let config = BASE_CONFIG.replace("[app]\n", "[app]\nsecurity = \"strict\"\n");
+        let config = BASE_CONFIG.replace("[app]\n", "[app]\nsecurity = \"runtime\"\n");
         let artifact = b"artifact";
         let mut files = std::collections::BTreeMap::new();
         files.insert(
@@ -500,7 +524,10 @@ mod success_tests {
             ".ivaldi-artifacts/uv.tar.gz".to_string(),
             crate::security::sha256_bytes(artifact),
         );
-        let manifest = crate::security::DistManifest { files };
+        let manifest = crate::security::DistManifest {
+            files,
+            ..Default::default()
+        };
         let manifest_bytes = serde_json::to_vec(&manifest)?;
         let manifest_checksum: [u8; 32] = Sha256::digest(&manifest_bytes).into();
         let entries: Vec<(&str, &[u8])> = vec![

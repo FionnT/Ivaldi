@@ -360,7 +360,7 @@ fn python_version_for_compile(version: &str) -> Option<String> {
     }
 }
 
-/// Builds the relative requirement line written to the strict compile input file.
+/// Builds the relative requirement line written to the runtime compile input file.
 fn strict_requirement_spec(wheel_name: &str, extras: &[String]) -> String {
     if extras.is_empty() {
         format!("./{wheel_name}")
@@ -369,7 +369,7 @@ fn strict_requirement_spec(wheel_name: &str, extras: &[String]) -> String {
     }
 }
 
-/// Writes the security manifest and, for strict, embeds the exact pinned archives.
+/// Writes the security manifest and, for runtime, embeds the exact pinned archives.
 fn write_security_pins(
     security: Security,
     dist: &Path,
@@ -379,7 +379,7 @@ fn write_security_pins(
     python: &security::PythonDownload,
     python_sha256: &str,
 ) -> Result<()> {
-    let uv_embedded = if security.is_strict() {
+    let uv_embedded = if security.is_runtime() {
         let destination = security::artifact_path(dist, uv_release)?;
         security::download_verified(uv_url, &destination, uv_sha256)?;
         Some(uv_release.to_string())
@@ -387,7 +387,7 @@ fn write_security_pins(
         None
     };
     let python_name = security::python_archive_name(&python.url);
-    let python_embedded = if security.is_strict() {
+    let python_embedded = if security.is_runtime() {
         let destination = security::artifact_path(dist, &python_name)?;
         security::download_verified(&python.url, &destination, python_sha256)?;
         Some(python_name)
@@ -411,7 +411,7 @@ fn write_security_pins(
     manifest.write(dist)
 }
 
-/// Generates the hash-pinned dependency requirements file for strict builds.
+/// Generates the hash-pinned dependency requirements file for runtime builds.
 fn write_strict_requirements(
     uv: &Path,
     dist: &Path,
@@ -457,7 +457,7 @@ fn write_strict_requirements(
             eprint!("{stderr}");
         }
         bail!(
-            "app.security = strict could not generate hash-pinned requirements: uv pip compile failed - exited with code {:?}",
+            "app.security = runtime could not generate hash-pinned requirements: uv pip compile failed - exited with code {:?}",
             output.status.code().unwrap_or(1)
         );
     }
@@ -481,7 +481,7 @@ fn uv_version_matches(uv: &Path, expected: &str) -> bool {
 
 /// Returns the UV binary matching the configured `uv.version`.
 ///
-/// Pinning Python downloads and compiling strict requirements needs the configured UV release's
+/// Pinning Python downloads and compiling runtime requirements needs the configured UV release's
 /// embedded Python metadata; an older ambient `uv` from `PATH` may not know the configured
 /// `python.version`.
 fn configured_uv(settings_json: &serde_json::Value, uv: &Path, location: &Path) -> Result<PathBuf> {
@@ -505,7 +505,7 @@ fn configured_uv(settings_json: &serde_json::Value, uv: &Path, location: &Path) 
     Ok(uv_path)
 }
 
-/// Applies hardened (`secure`/`strict`) build-time behavior. Default is a no-op.
+/// Applies hardened (`install`/`runtime`) build-time behavior. Default is a no-op.
 fn prepare_security(
     settings_json: &serde_json::Value,
     security: Security,
@@ -579,7 +579,7 @@ fn prepare_security(
         &python_sha256,
     )?;
 
-    if security.is_strict() {
+    if security.is_runtime() {
         let extras = if all_extras {
             crate::install::wheel_extras(wheel)?
         } else {
@@ -745,16 +745,8 @@ pub fn uninstall_command(location: &Path) -> Result<()> {
     uninstall(&settings)
 }
 
-fn verify_strict_install(settings: &crate::paths::Settings, bundled: &Path) -> Result<()> {
-    if settings.config.security.is_strict() && is_installed(settings) {
-        security::verify_installed_runtime(&settings.dist, bundled)?;
-    }
-    Ok(())
-}
-
 pub fn run_command(location: &Path, args: &[String]) -> Result<i32> {
     let settings = runtime_settings(location)?;
-    verify_strict_install(&settings, &location.join("dist"))?;
     run_proxy(&settings, args)
 }
 
@@ -775,7 +767,6 @@ fn uninstall_command_for(location: &Path, home: &Path, system: &str) -> Result<(
 #[cfg(all(test, unix))]
 fn run_command_for(location: &Path, home: &Path, system: &str, args: &[String]) -> Result<i32> {
     let settings = runtime_settings_for(location, home, system)?;
-    verify_strict_install(&settings, &location.join("dist"))?;
     run_proxy(&settings, args)
 }
 
@@ -854,9 +845,8 @@ fn application_command_for(
     } else if !installed {
         install_with_ownership(&mut settings, &bundled, executable)?;
     }
-    // Runtime settings point at the installed copy; verify it against the bundled payload.
+    // Runtime settings point at the installed copy; the run path verifies it against the bundled payload.
     settings.dist = settings.app.join("dist");
-    verify_strict_install(&settings, &bundled)?;
     if admin.needs("run") && !is_admin() {
         return Ok(run_elevated());
     }
@@ -1165,7 +1155,7 @@ mod command_tests {
         fs::create_dir_all(location.join("dist"))?;
         fs::write(
             location.join("dist/ivaldi.toml"),
-            "[app]\nmode = \"proxy\"\nsecurity = \"strict\"\nentrypoint = \"pkg:main\"\n[python]\nversion = \"3.14.5\"\n[uv]\nversion = \"0.12.3\"\n[darwin]\nlocation = \"cmd-strict\"\nalias = \"cmd\"\nadd_to_path = false\n[linux]\nlocation = \"cmd-strict\"\nalias = \"cmd\"\nadd_to_path = false\n[windows]\nlocation = \"cmd-strict\"\nalias = \"cmd\"\nadd_to_path = false\n",
+            "[app]\nmode = \"proxy\"\nsecurity = \"runtime\"\nentrypoint = \"pkg:main\"\n[python]\nversion = \"3.14.5\"\n[uv]\nversion = \"0.12.3\"\n[darwin]\nlocation = \"cmd-strict\"\nalias = \"cmd\"\nadd_to_path = false\n[linux]\nlocation = \"cmd-strict\"\nalias = \"cmd\"\nadd_to_path = false\n[windows]\nlocation = \"cmd-strict\"\nalias = \"cmd\"\nadd_to_path = false\n",
         )?;
         fs::write(location.join("dist/.ivaldi-wheel"), "app.whl")?;
         fs::write(location.join("dist/app.whl"), b"wheel")?;
@@ -1182,12 +1172,16 @@ mod command_tests {
         fs::set_permissions(&uv, fs::Permissions::from_mode(0o755))?;
         crate::settle_script();
         fs::write(&settings.python, "")?;
+        security::write_runtime_manifest(&settings.app)?;
 
         assert_eq!(
             application_command_for(&location, &[], None, &home, "Darwin")?,
             7
         );
         fs::write(settings.app.join("dist/app.whl"), b"tampered")?;
+        assert!(application_command_for(&location, &[], None, &home, "Darwin").is_err());
+        fs::write(settings.app.join("dist/app.whl"), b"wheel")?;
+        fs::write(&settings.python, b"tampered runtime")?;
         assert!(application_command_for(&location, &[], None, &home, "Darwin").is_err());
         fs::remove_dir_all(root).ok();
         Ok(())
@@ -1679,12 +1673,12 @@ mod security_build_tests {
             Security::Default
         );
         assert_eq!(
-            security_tier(&serde_json::json!({"app": {"security": "secure"}}))?,
-            Security::Secure
+            security_tier(&serde_json::json!({"app": {"security": "install"}}))?,
+            Security::Install
         );
         assert_eq!(
-            security_tier(&serde_json::json!({"app": {"security": "strict"}}))?,
-            Security::Strict
+            security_tier(&serde_json::json!({"app": {"security": "runtime"}}))?,
+            Security::Runtime
         );
         assert!(security_tier(&serde_json::json!({"app": {"security": "paranoid"}})).is_err());
         Ok(())
@@ -1711,7 +1705,7 @@ mod security_build_tests {
 
     #[test]
     fn secure_pins_checksums_without_embedding() -> Result<(), Box<dyn std::error::Error>> {
-        let root = temp_root("secure")?;
+        let root = temp_root("install")?;
         let dist = root.join("dist");
         fs::create_dir_all(&dist)?;
         let sha = "a".repeat(64);
@@ -1720,7 +1714,7 @@ mod security_build_tests {
             url: "https://example.test/python.tar.gz".to_string(),
         };
         write_security_pins(
-            Security::Secure,
+            Security::Install,
             &dist,
             "https://example.test/uv.tar.gz",
             "uv.tar.gz",
@@ -1729,7 +1723,7 @@ mod security_build_tests {
             &sha,
         )?;
         let manifest = security::SecurityManifest::load(&dist)?;
-        assert_eq!(manifest.security, "secure");
+        assert_eq!(manifest.security, "install");
         let uv = manifest.uv.as_ref().ok_or("missing uv pin")?;
         assert_eq!(uv.sha256, sha);
         assert!(uv.embedded.is_none());
@@ -1743,7 +1737,7 @@ mod security_build_tests {
 
     #[test]
     fn strict_embeds_archives_and_writes_manifest() -> Result<(), Box<dyn std::error::Error>> {
-        let root = temp_root("strict")?;
+        let root = temp_root("runtime")?;
         let dist = root.join("dist");
         fs::create_dir_all(&dist)?;
         let base = serve_artifacts(b"ARTIFACT".to_vec(), 2)?;
@@ -1753,7 +1747,7 @@ mod security_build_tests {
             url: format!("{base}/python.tar.gz"),
         };
         write_security_pins(
-            Security::Strict,
+            Security::Runtime,
             &dist,
             &format!("{base}/uv.tar.gz"),
             "uv.tar.gz",
@@ -1762,7 +1756,7 @@ mod security_build_tests {
             &sha,
         )?;
         let manifest = security::SecurityManifest::load(&dist)?;
-        assert_eq!(manifest.security, "strict");
+        assert_eq!(manifest.security, "runtime");
         let uv = manifest.uv.as_ref().ok_or("missing uv pin")?;
         assert_eq!(uv.embedded.as_deref(), Some("uv.tar.gz"));
         let python = manifest.python.as_ref().ok_or("missing python pin")?;
@@ -1860,7 +1854,7 @@ mod security_build_tests {
         )?;
         fs::write(
             project.join("ivaldi.toml"),
-            "[app]\nmode = \"proxy\"\nentrypoint = \"pkg:main\"\nsecurity = \"secure\"\ninclude = [\"pkg/**/*\"]\n[uv]\nversion = \"0.12.3\"\n[python]\nversion = \"3.14.5\"\n[darwin]\nlocation = \"demo\"\nalias = \"demo\"\nadd_to_path = false\n[linux]\nlocation = \"demo\"\nalias = \"demo\"\nadd_to_path = false\n[windows]\nlocation = \"demo\"\nalias = \"demo\"\nadd_to_path = false\n",
+            "[app]\nmode = \"proxy\"\nentrypoint = \"pkg:main\"\nsecurity = \"install\"\ninclude = [\"pkg/**/*\"]\n[uv]\nversion = \"0.12.3\"\n[python]\nversion = \"3.14.5\"\n[darwin]\nlocation = \"demo\"\nalias = \"demo\"\nadd_to_path = false\n[linux]\nlocation = \"demo\"\nalias = \"demo\"\nadd_to_path = false\n[windows]\nlocation = \"demo\"\nalias = \"demo\"\nadd_to_path = false\n",
         )?;
         let host = location.join("_bin/ivaldi-launcher");
         fs::create_dir_all(host.parent().ok_or("missing parent")?)?;
@@ -1911,7 +1905,7 @@ mod security_build_tests {
         assert!(output.is_file());
         let dist = location.join("dist");
         let manifest = security::SecurityManifest::load(&dist)?;
-        assert_eq!(manifest.security, "secure");
+        assert_eq!(manifest.security, "install");
         let uv_pin = manifest.uv.as_ref().ok_or("missing uv pin")?;
         assert!(uv_pin.embedded.is_none());
         let python_pin = manifest.python.as_ref().ok_or("missing python pin")?;
@@ -1937,7 +1931,7 @@ mod security_build_tests {
         )?;
         fs::write(
             project.join("ivaldi.toml"),
-            "[app]\nmode = \"proxy\"\nentrypoint = \"pkg:main\"\nsecurity = \"strict\"\ninclude = [\"pkg/**/*\"]\n[app.build]\ninclude_wheels = true\nall_extras = true\n[uv]\nversion = \"0.12.3\"\n[python]\nversion = \"3.14.5\"\n[darwin]\nlocation = \"demo\"\nalias = \"demo\"\nadd_to_path = false\n[linux]\nlocation = \"demo\"\nalias = \"demo\"\nadd_to_path = false\n[windows]\nlocation = \"demo\"\nalias = \"demo\"\nadd_to_path = false\n",
+            "[app]\nmode = \"proxy\"\nentrypoint = \"pkg:main\"\nsecurity = \"runtime\"\ninclude = [\"pkg/**/*\"]\n[app.build]\ninclude_wheels = true\nall_extras = true\n[uv]\nversion = \"0.12.3\"\n[python]\nversion = \"3.14.5\"\n[darwin]\nlocation = \"demo\"\nalias = \"demo\"\nadd_to_path = false\n[linux]\nlocation = \"demo\"\nalias = \"demo\"\nadd_to_path = false\n[windows]\nlocation = \"demo\"\nalias = \"demo\"\nadd_to_path = false\n",
         )?;
         let host = location.join("_bin/ivaldi-launcher");
         fs::create_dir_all(host.parent().ok_or("missing parent")?)?;
@@ -1994,7 +1988,7 @@ mod security_build_tests {
         assert!(output.is_file());
         let dist = location.join("dist");
         let manifest = security::SecurityManifest::load(&dist)?;
-        assert_eq!(manifest.security, "strict");
+        assert_eq!(manifest.security, "runtime");
         let release = crate::install::resolve_release()?;
         let uv_pin = manifest.uv.as_ref().ok_or("missing uv pin")?;
         assert_eq!(uv_pin.release, release);
@@ -2068,7 +2062,7 @@ mod security_build_tests {
         });
         assert!(prepare_security(
             &settings,
-            Security::Secure,
+            Security::Install,
             Path::new("/missing-uv"),
             &root,
             &dist,
@@ -2084,7 +2078,7 @@ mod security_build_tests {
         });
         let error = prepare_security(
             &settings,
-            Security::Secure,
+            Security::Install,
             Path::new("/missing-uv"),
             &root,
             &dist,

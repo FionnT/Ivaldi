@@ -1,6 +1,6 @@
 [project]
 name = "ivaldi"
-version = "0.9.1"
+version = "0.20.0"
 description = "Create a portable native launcher for your Python project"
 authors = [{ name = "Fionn Tolster (@FionnT)" }]
 license = "MIT"

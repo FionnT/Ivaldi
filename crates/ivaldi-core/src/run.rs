@@ -68,12 +68,13 @@ pub fn run_proxy(settings: &Settings, args: &[String]) -> Result<i32> {
     for argument in entrypoint_command(&settings.config.app.entrypoint, &python, args) {
         command.arg(argument);
     }
-    if settings.config.security.is_strict() {
+    if settings.config.security.is_runtime() {
         for key in security::python_env_keys() {
             command.env_remove(key);
         }
     }
     command.current_dir(&settings.app);
+    security::verify_runtime(settings)?;
     let status = command.status().context("could not launch application")?;
     Ok(status.code().unwrap_or(1))
 }
@@ -280,7 +281,7 @@ fn find_libpython(settings: &Settings, major: &str, minor: &str) -> Result<(Path
 }
 
 fn run_executor(settings: &Settings, args: &[String], executable: &Path) -> Result<i32> {
-    if settings.config.security.is_strict() {
+    if settings.config.security.is_runtime() {
         security::scrub_process_python_env();
     }
     let (major, minor) = version_parts(&settings.config.python.version);
@@ -312,7 +313,7 @@ fn run_executor(settings: &Settings, args: &[String], executable: &Path) -> Resu
         base: &base_root,
         site_packages: &site_packages,
         app_dir: &app_root,
-        scrub_python_env: settings.config.security.is_strict(),
+        scrub_python_env: settings.config.security.is_runtime(),
     };
 
     let script = match parse_python_invocation(args) {
@@ -324,6 +325,7 @@ fn run_executor(settings: &Settings, args: &[String], executable: &Path) -> Resu
 
     // CPython uses PYTHONHOME during initialization to locate the base stdlib.
     std::env::set_var("PYTHONHOME", &base_root);
+    security::verify_runtime(settings)?;
 
     #[cfg(unix)]
     let library = unsafe {
@@ -796,18 +798,32 @@ mod tests {
         let python = venv.join("bin/python");
         std::fs::write(&python, "")?;
         let config = parse_config(
-            "[app]\nsecurity = \"strict\"\nmode = \"proxy\"\nentrypoint = \"pkg:main\"\n[python]\nversion = \"3.14.5\"\n[darwin]\nlocation = \"app\"\nalias = \"app\"\n[linux]\nlocation = \"app\"\nalias = \"app\"\n[windows]\nlocation = \"app\"\nalias = \"app\"\n",
+            "[app]\nsecurity = \"runtime\"\nmode = \"proxy\"\nentrypoint = \"pkg:main\"\n[python]\nversion = \"3.14.5\"\n[darwin]\nlocation = \"app\"\nalias = \"app\"\n[linux]\nlocation = \"app\"\nalias = \"app\"\n[windows]\nlocation = \"app\"\nalias = \"app\"\n",
         )?;
         let settings = crate::paths::set_platform_home(config)?;
+        let location = root.join("location");
+        let installed_dist = app.join("dist");
+        let trusted_dist = location.join("dist");
+        std::fs::create_dir_all(&installed_dist)?;
+        std::fs::create_dir_all(&trusted_dist)?;
+        std::fs::write(installed_dist.join("ivaldi.toml"), "config")?;
+        crate::security::write_dist_manifest(&installed_dist)?;
+        std::fs::copy(
+            installed_dist.join(crate::security::DIST_MANIFEST),
+            trusted_dist.join(crate::security::DIST_MANIFEST),
+        )?;
         let mut settings = Settings {
+            location,
             app,
             bin,
             venv,
             uv_cache: root.join("cache"),
+            dist: installed_dist,
             uv,
             python,
             ..settings
         };
+        crate::security::write_runtime_manifest(&settings.app)?;
         std::env::set_var("PYTHONPATH", "/tmp/ivaldi-polluted");
         assert_eq!(run_proxy(&settings, &[])?, 0);
         // Default tier passes the parent environment through unchanged.
@@ -884,7 +900,7 @@ mod executor_tests {
             ),
         )?;
         let config = parse_config(
-            "[app]\nmode = \"executor\"\nsecurity = \"strict\"\nentrypoint = \"demo_mod:main\"\n[python]\nversion = \"3.14.5\"\n[darwin]\nlocation = \"app\"\nalias = \"app\"\n[linux]\nlocation = \"app\"\nalias = \"app\"\n[windows]\nlocation = \"app\"\nalias = \"app\"\n",
+            "[app]\nmode = \"executor\"\nsecurity = \"runtime\"\nentrypoint = \"demo_mod:main\"\n[python]\nversion = \"3.14.5\"\n[darwin]\nlocation = \"app\"\nalias = \"app\"\n[linux]\nlocation = \"app\"\nalias = \"app\"\n[windows]\nlocation = \"app\"\nalias = \"app\"\n",
         )
         ?;
         let mut settings = crate::paths::set_platform_home(config)?;
@@ -892,6 +908,20 @@ mod executor_tests {
         settings.venv = venv;
         settings.bin = root.join("bin");
         settings.python = settings.venv.join("bin/python");
+        let location = root.join("location");
+        let installed_dist = settings.app.join("dist");
+        let trusted_dist = location.join("dist");
+        std::fs::create_dir_all(&installed_dist)?;
+        std::fs::create_dir_all(&trusted_dist)?;
+        std::fs::write(installed_dist.join("ivaldi.toml"), "config")?;
+        crate::security::write_dist_manifest(&installed_dist)?;
+        std::fs::copy(
+            installed_dist.join(crate::security::DIST_MANIFEST),
+            trusted_dist.join(crate::security::DIST_MANIFEST),
+        )?;
+        settings.location = location;
+        settings.dist = installed_dist;
+        crate::security::write_runtime_manifest(&settings.app)?;
         let code = run_executor(&settings, &["a".to_string()], &executable)?;
         assert_eq!(code, 7);
 

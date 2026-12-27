@@ -3,7 +3,7 @@ use std::path::Path;
 use std::process::ExitCode;
 
 use ivaldi_core::paths::Settings;
-use ivaldi_core::{config, install, paths, payload, run, security};
+use ivaldi_core::{config, install, paths, payload, run};
 
 fn is_admin() -> bool {
     #[cfg(unix)]
@@ -76,10 +76,6 @@ fn run_application(executable: &Path, arguments: &[String]) -> Result<i32> {
         }
     } else if !installed {
         install::install_with_ownership(&mut settings, &bundled_dist, Some(executable))?;
-    }
-
-    if settings.config.security.is_strict() && install::is_installed(&settings) {
-        security::verify_installed_runtime(&settings.dist, &bundled_dist)?;
     }
 
     if settings.config.platform.admin.needs("run") && !is_admin() {
@@ -220,9 +216,9 @@ mod tests {
         if !is_admin() {
             assert_eq!(run_application(&admin_run, &[])?, 1);
         }
-        let strict_text = config_toml("ivaldi.strict", "strict", None, None);
+        let strict_text = config_toml("ivaldi.strict", "runtime", None, None);
         let _ = mark_installed(&strict_text)?;
-        let strict = launcher_for(&root, "strict", &strict_text)?;
+        let strict = launcher_for(&root, "runtime", &strict_text)?;
         assert!(run_application(&strict, &[]).is_err());
         Ok(())
     }

@@ -21,25 +21,27 @@ impl Mode {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Security {
     Default,
-    Secure,
-    Strict,
+    Install,
+    Runtime,
 }
 
 impl Security {
     pub fn parse(value: Option<&str>) -> Result<Self> {
         match value.unwrap_or("default") {
             "default" => Ok(Self::Default),
-            "secure" => Ok(Self::Secure),
-            "strict" => Ok(Self::Strict),
-            other => bail!("app.security must be 'default', 'secure', or 'strict', got {other:?}"),
+            "install" => Ok(Self::Install),
+            "runtime" => Ok(Self::Runtime),
+            other => {
+                bail!("app.security must be 'default', 'install', or 'runtime', got {other:?}")
+            }
         }
     }
 
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Default => "default",
-            Self::Secure => "secure",
-            Self::Strict => "strict",
+            Self::Install => "install",
+            Self::Runtime => "runtime",
         }
     }
 
@@ -47,8 +49,8 @@ impl Security {
         !matches!(self, Self::Default)
     }
 
-    pub fn is_strict(self) -> bool {
-        matches!(self, Self::Strict)
+    pub fn is_runtime(self) -> bool {
+        matches!(self, Self::Runtime)
     }
 }
 
@@ -369,8 +371,8 @@ mod tests {
         );
         for (value, expected) in [
             ("default", Security::Default),
-            ("secure", Security::Secure),
-            ("strict", Security::Strict),
+            ("install", Security::Install),
+            ("runtime", Security::Runtime),
         ] {
             let content = config(None, "pkg:main").replace(
                 "entrypoint = \"pkg:main\"",
@@ -386,10 +388,10 @@ mod tests {
         );
         assert!(parse_config(&invalid).is_err());
         assert!(!Security::Default.is_hardened());
-        assert!(Security::Secure.is_hardened());
-        assert!(Security::Strict.is_hardened());
-        assert!(Security::Strict.is_strict());
-        assert!(!Security::Secure.is_strict());
+        assert!(Security::Install.is_hardened());
+        assert!(Security::Runtime.is_hardened());
+        assert!(Security::Runtime.is_runtime());
+        assert!(!Security::Install.is_runtime());
         Ok(())
     }
 

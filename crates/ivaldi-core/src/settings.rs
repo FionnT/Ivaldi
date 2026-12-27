@@ -400,8 +400,8 @@ pub fn parse_settings_json(config_path: &Path, system: &str) -> Result<String> {
         bail!("app.mode must be 'proxy' or 'executor'");
     }
     let security = optional_string(app, "security")?.unwrap_or_else(|| "default".to_string());
-    if !matches!(security.as_str(), "default" | "secure" | "strict") {
-        bail!("app.security must be 'default', 'secure', or 'strict'");
+    if !matches!(security.as_str(), "default" | "install" | "runtime") {
+        bail!("app.security must be 'default', 'install', or 'runtime'");
     }
     let default_exclude = vec![
         "**/__pycache__/**".to_string(),
@@ -751,7 +751,7 @@ mod more_parsing_tests {
         assert_eq!(value["app"]["mode"], "proxy");
         assert_eq!(value["app"]["security"], "default");
         assert_eq!(value["app"]["version"], "0.0.1");
-        for tier in ["default", "secure", "strict"] {
+        for tier in ["default", "install", "runtime"] {
             let tiered = minimal.replace(
                 "entrypoint=\"pkg:main\"",
                 &format!("entrypoint=\"pkg:main\"\nsecurity=\"{tier}\""),

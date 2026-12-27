@@ -116,5 +116,5 @@ def test_schema_uses_native_launcher_section():
     assert "mode" in schema["$defs"]["app"]["properties"]
     assert "mode" not in schema["properties"]
     security = schema["$defs"]["app"]["properties"]["security"]
-    assert security["enum"] == ["default", "secure", "strict"]
+    assert security["enum"] == ["default", "install", "runtime"]
     assert security["default"] == "default"

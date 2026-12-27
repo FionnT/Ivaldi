@@ -52,8 +52,9 @@ pub fn install_all(
         install_project(settings)?;
         install_alias(settings, executable)?;
         mark_installed(settings)?;
-        if settings.config.security.is_strict() {
+        if settings.config.security.is_runtime() {
             security::verify_installed_dist(&settings.dist, bundled_dist)?;
+            security::write_runtime_manifest(&settings.app)?;
         }
         Ok(())
     })()
@@ -122,9 +123,9 @@ fn install_uv_pinned(settings: &Settings) -> Result<()> {
         )
     })?;
 
-    let (archive, remove_after) = if settings.config.security.is_strict() {
+    let (archive, remove_after) = if settings.config.security.is_runtime() {
         let embedded = pin.embedded.as_deref().ok_or_else(|| {
-            anyhow!("app.security = \"strict\" requires an embedded UV artifact (uv.embedded)")
+            anyhow!("app.security = \"runtime\" requires an embedded UV artifact (uv.embedded)")
         })?;
         let archive = security::artifact_path(&settings.dist, embedded)?;
         if !archive.is_file() {
@@ -557,10 +558,10 @@ fn install_python_pinned(settings: &mut Settings) -> Result<()> {
         )
     })?;
 
-    let (archive, remove_after) = if settings.config.security.is_strict() {
+    let (archive, remove_after) = if settings.config.security.is_runtime() {
         let embedded = pin.embedded.as_deref().ok_or_else(|| {
             anyhow!(
-                "app.security = \"strict\" requires an embedded Python artifact (python.embedded)"
+                "app.security = \"runtime\" requires an embedded Python artifact (python.embedded)"
             )
         })?;
         let archive = security::artifact_path(&settings.dist, embedded)?;
@@ -808,7 +809,7 @@ pub fn install_project(settings: &Settings) -> Result<()> {
         }
     }
 
-    if settings.config.security.is_strict() {
+    if settings.config.security.is_runtime() {
         return install_project_strict(settings);
     }
 
@@ -845,7 +846,7 @@ pub fn install_project(settings: &Settings) -> Result<()> {
     Ok(())
 }
 
-/// Strict dependency install: install exclusively from a hashed requirements file.
+/// Runtime dependency install: install exclusively from a hashed requirements file.
 ///
 /// `--require-hashes` verifies every wheel or sdist against its pinned hash before it is
 /// installed or built. `--directory` (and the working directory) keep relative `./<wheel>`
@@ -854,7 +855,7 @@ fn install_project_strict(settings: &Settings) -> Result<()> {
     let requirements = settings.dist.join(REQUIREMENTS_FILE);
     if !requirements.is_file() {
         bail!(
-            "app.security = \"strict\" requires a hashed requirements file at {}",
+            "app.security = \"runtime\" requires a hashed requirements file at {}",
             requirements.display()
         );
     }
@@ -865,11 +866,20 @@ fn install_project_strict(settings: &Settings) -> Result<()> {
         .arg("-r")
         .arg(&requirements);
     // User-configured flags go first so the security-critical flags below always win.
+    let mut arguments: Vec<String> = Vec::new();
     for flag in &settings.config.uv.install_args {
-        command.arg(flag);
+        if !arguments.contains(flag) {
+            arguments.push(flag.clone());
+        }
     }
+    if !arguments
+        .iter()
+        .any(|argument| argument == "--require-hashes")
+    {
+        arguments.push("--require-hashes".to_string());
+    }
+    command.args(&arguments);
     command
-        .arg("--require-hashes")
         .arg("--python")
         .arg(absolute_path(&settings.python))
         .arg("--cache-dir")
@@ -1616,7 +1626,7 @@ mod tests {
         let root = temp_root("secure-uv")?;
         let mut settings = settings_for(&root)?;
         fs::create_dir_all(&settings.dist)?;
-        settings.config.security = crate::config::Security::Secure;
+        settings.config.security = crate::config::Security::Install;
         settings.config.uv.version = "1.0".to_string();
 
         let suffix = if cfg!(target_os = "windows") {
@@ -1639,7 +1649,7 @@ mod tests {
         let base = serve_once(vec![(format!("/1.0/{release}"), archive_bytes.clone())])?;
         settings.config.uv.repo = base;
         SecurityManifest {
-            security: "secure".to_string(),
+            security: "install".to_string(),
             uv: Some(ArtifactPin {
                 release: release.clone(),
                 sha256: digest,
@@ -1665,9 +1675,9 @@ mod tests {
         let root = temp_root("strict-missing")?;
         let mut settings = settings_for(&root)?;
         fs::create_dir_all(&settings.dist)?;
-        settings.config.security = crate::config::Security::Strict;
+        settings.config.security = crate::config::Security::Runtime;
         SecurityManifest {
-            security: "strict".to_string(),
+            security: "runtime".to_string(),
             uv: Some(ArtifactPin {
                 release: "uv-aarch64-apple-darwin.tar.gz".to_string(),
                 sha256: "a".repeat(64),
@@ -1686,7 +1696,7 @@ mod tests {
 
         // Missing python manifest entry fails closed.
         SecurityManifest {
-            security: "strict".to_string(),
+            security: "runtime".to_string(),
             uv: None,
             python: None,
         }
@@ -1694,9 +1704,9 @@ mod tests {
         assert!(install_python(&mut settings).is_err());
 
         // A manifest whose tier disagrees with app.security fails closed.
-        settings.config.security = crate::config::Security::Secure;
+        settings.config.security = crate::config::Security::Install;
         SecurityManifest {
-            security: "strict".to_string(),
+            security: "runtime".to_string(),
             uv: Some(ArtifactPin {
                 release: "uv.tar.gz".to_string(),
                 sha256: "a".repeat(64),
@@ -1767,7 +1777,7 @@ mod tests {
         use crate::security::PythonPin;
         let root = temp_root("secure-python")?;
         let mut settings = settings_for(&root)?;
-        settings.config.security = crate::config::Security::Secure;
+        settings.config.security = crate::config::Security::Install;
         fs::create_dir_all(&settings.dist)?;
 
         let archive_bytes = python_archive()?;
@@ -1775,7 +1785,7 @@ mod tests {
         let base = serve_once(vec![("/python.tar.gz".to_string(), archive_bytes)])?;
         let key = "cpython-3.14.5-macos-aarch64-none".to_string();
         SecurityManifest {
-            security: "secure".to_string(),
+            security: "install".to_string(),
             uv: None,
             python: Some(PythonPin {
                 key: key.clone(),
@@ -1813,7 +1823,7 @@ mod tests {
     fn strict_project_install_requires_hashes() -> Result<(), Box<dyn std::error::Error>> {
         let root = temp_root("strict-project")?;
         let mut settings = settings_for(&root)?;
-        settings.config.security = crate::config::Security::Strict;
+        settings.config.security = crate::config::Security::Runtime;
         settings.config.app.include_wheels = true;
         let dist = settings.dist.clone();
         fs::create_dir_all(&dist)?;
@@ -1849,7 +1859,7 @@ mod tests {
     ) -> Result<(), Box<dyn std::error::Error>> {
         let root = temp_root("strict-order")?;
         let mut settings = settings_for(&root)?;
-        settings.config.security = crate::config::Security::Strict;
+        settings.config.security = crate::config::Security::Runtime;
         settings.config.uv.install_args = vec!["--compile-bytecode".to_string()];
         let dist = settings.dist.clone();
         fs::create_dir_all(&dist)?;
@@ -1877,6 +1887,7 @@ mod tests {
         let user_arg = recorded
             .find("--compile-bytecode")
             .ok_or("missing user arg")?;
+        assert_eq!(recorded.matches("--compile-bytecode").count(), 1);
         let hashes = recorded
             .find("--require-hashes")
             .ok_or("missing hashes flag")?;
@@ -1912,7 +1923,7 @@ mod tests {
             0o755
         );
 
-        settings.config.security = crate::config::Security::Secure;
+        settings.config.security = crate::config::Security::Install;
         harden_install_directories(&settings)?;
         for dir in [
             &settings.app,
@@ -1932,7 +1943,7 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
         let root = temp_root("alias-harden")?;
         let mut settings = settings_for(&root)?;
-        settings.config.security = crate::config::Security::Strict;
+        settings.config.security = crate::config::Security::Runtime;
         settings.config.platform.add_to_path = true;
         settings.exec = root.join("exec");
         fs::create_dir_all(&settings.exec)?;
@@ -2413,11 +2424,11 @@ mod coverage_tests {
         use crate::security::{ArtifactPin, SecurityManifest};
         let root = root("strict-uv-errors")?;
         let mut settings = settings_for(&root)?;
-        settings.config.security = crate::config::Security::Strict;
+        settings.config.security = crate::config::Security::Runtime;
         fs::create_dir_all(&settings.dist)?;
 
         let no_uv = SecurityManifest {
-            security: "strict".to_string(),
+            security: "runtime".to_string(),
             uv: None,
             python: None,
         };
@@ -2426,7 +2437,7 @@ mod coverage_tests {
 
         let release = "uv-aarch64-apple-darwin.tar.gz";
         let missing_embedded = SecurityManifest {
-            security: "strict".to_string(),
+            security: "runtime".to_string(),
             uv: Some(ArtifactPin {
                 release: release.to_string(),
                 sha256: "a".repeat(64),
@@ -2445,7 +2456,7 @@ mod coverage_tests {
         let uv_only = tar_gz(&[("top/uv", b"uv")])?;
         fs::write(&artifact, &uv_only)?;
         let matching = SecurityManifest {
-            security: "strict".to_string(),
+            security: "runtime".to_string(),
             uv: Some(ArtifactPin {
                 release: release.to_string(),
                 sha256: format!("{:x}", Sha256::digest(&uv_only)),
@@ -2459,7 +2470,7 @@ mod coverage_tests {
         let full = tar_gz(&[("top/uv", b"uv"), ("top/uvx", b"uvx")])?;
         fs::write(&artifact, &full)?;
         let matching = SecurityManifest {
-            security: "strict".to_string(),
+            security: "runtime".to_string(),
             uv: Some(ArtifactPin {
                 release: release.to_string(),
                 sha256: format!("{:x}", Sha256::digest(&full)),
@@ -2481,16 +2492,16 @@ mod coverage_tests {
         use crate::security::{PythonPin, SecurityManifest};
         let root = root("strict-python-errors")?;
         let mut settings = settings_for(&root)?;
-        settings.config.security = crate::config::Security::Strict;
+        settings.config.security = crate::config::Security::Runtime;
         fs::create_dir_all(&settings.dist)?;
         fs::create_dir_all(&settings.bin)?;
         executable(&settings.uv, "exit 0")?;
         let key = "cpython-3.14.5-macos-aarch64-none";
 
         // A manifest tier that disagrees with app.security fails closed for Python too.
-        settings.config.security = crate::config::Security::Secure;
+        settings.config.security = crate::config::Security::Install;
         let mismatched = SecurityManifest {
-            security: "strict".to_string(),
+            security: "runtime".to_string(),
             uv: None,
             python: Some(PythonPin {
                 key: key.to_string(),
@@ -2501,10 +2512,10 @@ mod coverage_tests {
         };
         mismatched.write(&settings.dist)?;
         assert!(install_python(&mut settings).is_err());
-        settings.config.security = crate::config::Security::Strict;
+        settings.config.security = crate::config::Security::Runtime;
 
         let missing = SecurityManifest {
-            security: "strict".to_string(),
+            security: "runtime".to_string(),
             uv: None,
             python: Some(PythonPin {
                 key: key.to_string(),
@@ -2524,7 +2535,7 @@ mod coverage_tests {
         let archive = simple_python_archive()?;
         fs::write(&artifact, &archive)?;
         let matching = SecurityManifest {
-            security: "strict".to_string(),
+            security: "runtime".to_string(),
             uv: None,
             python: Some(PythonPin {
                 key: key.to_string(),
@@ -2646,7 +2657,7 @@ mod coverage_tests {
     {
         let root = root("env-hardened")?;
         let mut settings = settings_for(&root)?;
-        settings.config.security = crate::config::Security::Secure;
+        settings.config.security = crate::config::Security::Install;
         std::env::set_var("UV_INSECURE_HOST", "evil");
         let env = uv_environment(&settings);
         std::env::remove_var("UV_INSECURE_HOST");
@@ -2661,7 +2672,7 @@ mod coverage_tests {
     ) -> Result<(), Box<dyn std::error::Error>> {
         let root = root("project-security")?;
         let mut settings = settings_for(&root)?;
-        settings.config.security = crate::config::Security::Secure;
+        settings.config.security = crate::config::Security::Install;
         let dist = settings.dist.clone();
         fs::create_dir_all(&dist)?;
         fs::create_dir_all(&settings.bin)?;
@@ -2681,7 +2692,7 @@ mod coverage_tests {
         result?;
         assert_eq!(fs::read_to_string(&env_file)?, "missing");
 
-        settings.config.security = crate::config::Security::Strict;
+        settings.config.security = crate::config::Security::Runtime;
         fs::write(dist.join(REQUIREMENTS_FILE), "demo==1.0 --hash=sha256:00\n")?;
         executable(&settings.uv, "exit 1")?;
         assert!(install_project(&settings).is_err());

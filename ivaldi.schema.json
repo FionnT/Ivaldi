@@ -79,11 +79,11 @@
           "type": "string",
           "enum": [
             "default",
-            "secure",
-            "strict"
+            "install",
+            "runtime"
           ],
           "default": "default",
-          "description": "Security tier. 'default' keeps current behavior. 'secure' pins the UV and Python artifact checksums at build time, rejects insecure TLS flags and scrubs TLS environment overrides, fails closed on checksum problems, and restricts install directories to 0700 with launcher copies not group/world-writable. 'strict' additionally embeds the UV and Python artifacts in the payload (no install-time downloads for them), hash-pins all dependency installs with uv --require-hashes so every wheel or sdist is verified before use (network allowed unless app.build.include_wheels embeds wheels), verifies cached/installed payload integrity on every run, and removes PYTHON* environment variables from the wrapped application. For secure/strict, a partial python.version resolves to the latest matching patch release at build time and python.install_args are not applied. See the README Security modes section for the full comparison."
+          "description": "Security tier. 'default' keeps current behavior. 'install' pins the UV and Python artifact checksums at build time, rejects insecure TLS flags and scrubs TLS environment overrides, fails closed on checksum problems, and restricts install directories to 0700 with launcher copies not group/world-writable. 'runtime' additionally embeds the UV and Python artifacts in the payload (no install-time downloads for them), hash-pins all dependency installs with uv --require-hashes so every wheel or sdist is verified before use (network allowed unless app.build.include_wheels embeds wheels), verifies the installed runtime (dist, virtual environment, managed Python, and uv) against its manifests on every run, and removes PYTHON* environment variables from the wrapped application. For install/runtime, a partial python.version resolves to the latest matching patch release at build time and python.install_args are not applied. See SECURITY.md for the full comparison."
         },
         "version": {
           "type": "string",
