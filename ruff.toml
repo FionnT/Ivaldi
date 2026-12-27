@@ -42,8 +42,8 @@ target-version = "py315"
 
 [lint]
 # select = [...]  # See the Default Rules page for the full listing.
-ignore = ["ANN401", "shebang-missing-executable-file"]
-extend-select = ["ANN", "PYI", "PGH003"]
+ignore = ["any-type", "executable-file-without-shebang"]
+extend-select = ["ANN", "PYI", "blanket-type-ignore"]
 preview = true
 
 # Allow fix for all enabled rules (when `--fix`) is provided.
