@@ -32,8 +32,6 @@ On the launcher's first run, Ivaldi downloads UV and the configured Python, crea
 
 Run the compiled launcher with `--uninstall` to remove its installed runtime, copied command, and managed shell alias. The option is available before or after installation and can safely be run more than once. Applications configured to require administrator privileges for installation must also be uninstalled with those privileges.
 
-
-
 ## Configuration
 
 Add `ivaldi.toml` to the project being wrapped:
@@ -103,29 +101,27 @@ When no standalone configuration exists, Ivaldi extracts `[tool.ivaldi.*]` and w
 
 The formal configuration definition is available in [`ivaldi.schema.json`](https://github.com/FionnT/Ivaldi/blob/main/ivaldi.schema.json), and the same schema describes the object nested under `[tool.ivaldi]`.
 
---- 
-
-
+---
 
 ## Security modes
 
 `app.security` selects one of three tiers. Each tier is a superset of the one before it: `secure` adds hardening to `default`, and `strict` adds hardening to `secure`. `default` preserves existing behavior.
 
-| Area | `default` | `secure` | `strict` |
-| --- | --- | --- | --- |
-| **Intent** | Existing behavior, unchanged | Harden the supply chain and install surface | Assume a hostile network and install target; fail closed |
-| **UV and Python artifact checksums** | Verified against a `.sha256` sidecar fetched at install time from the same server as the download (a missing sidecar is not an error) | SHA-256 of the exact UV and Python distributions is resolved at `ivaldi build` time and pinned in the payload's `.ivaldi-security.json`; a missing or malformed checksum fails the build | Same build-time pins as `secure` |
-| **UV and Python installation** | Downloaded at first run by Ivaldi (UV) or `uv python install` (Python) | Downloaded at first run and verified against the build-time pins; missing or mismatched pins fail closed | Exact pinned archives are embedded in the payload; no network download for UV or Python at install time; embedded hashes are verified before extraction |
-| **Dependency installation** | `uv pip install` with the configured arguments and index | Same as `default` (not hash-pinned) | Build generates `.ivaldi-requirements.txt` with `uv pip compile --generate-hashes`; install runs with `--require-hashes`, so every wheel or sdist is verified against its pinned hash before install/build. Network downloads are allowed unless `app.build.include_wheels = true` embeds wheels. `--no-verify-hashes` is rejected |
-| **Dependencies without wheels** | Built from sdist at install time | Built from sdist at install time | Sdist is hash-verified and then built at install time; `app.build.include_wheels = true` can prebuild and embed wheels instead |
-| **Insecure TLS options** | Passed through as configured | Build warns and install rejects `--native-tls`, `--allow-insecure-host`, `--no-verify*`, `--insecure`, `--trusted-host`, `--no-check-certificate`, and `--disable-tls` in `uv`/`python` install args and build args | Same as `secure` |
-| **TLS environment overrides** | Inherited | Scrubbed from uv/pip installs: `UV_INSECURE_HOST`, `UV_NATIVE_TLS`, `PIP_TRUSTED_HOST`, `PIP_CERT`, `PIP_CLIENT_CERT`, `SSL_CERT_FILE`, `SSL_CERT_DIR`, `REQUESTS_CA_BUNDLE`, `CURL_CA_BUNDLE` | Same as `secure` |
-| **Install directory permissions** | OS umask | Data/install directories are `0700` on Unix; launcher copies are not group/world-writable | Same as `secure` |
-| **Payload and installed-data integrity** | Payload checksum verified on every run; cached extraction reused | Same as `default` | Build writes a dist integrity manifest whose hash is stored in the launcher footer. Cached extractions are verified against it and re-extracted on mismatch; the installed `dist` is verified on every run (embedded archives are skipped at runtime and verified individually at install time). Payload checksum is verified on every run |
-| **Wrapped-app environment** | Inherited | Inherited | All `PYTHON*` environment variables (`PYTHONPATH`, `PYTHONHOME`, `PYTHONSTARTUP`, `PYTHONUSERBASE`, `PYTHONINSPECT`, `PYTHONEXECUTABLE`, `PYTHONNOUSERSITE`, `PYTHONSAFEPATH`, `PYTHONWARNINGS`, etc.) are removed before spawning (proxy mode) or initialising/executing (executor mode) the application |
-| **Python version resolution** | Passed to `uv python install` as configured | A partial `python.version` (for example `3.14`) resolves to the latest matching patch release at build time; the exact resolved artifact is pinned | Same as `secure` |
-| **`python.install_args`** | Passed to `uv python install` | Not applied (the pinned Python archive is installed directly) | Not applied |
-| **Admin, PATH, and alias behavior** | Follows platform settings | Follows platform settings | Follows platform settings |
+| Area                                     | `default`                                                                                                                             | `secure`                                                                                                                                                                                                            | `strict`                                                                                                                                                                                                                                                                                                                                   |
+| ---------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| **Intent**                               | Existing behavior, unchanged                                                                                                          | Harden the supply chain and install surface                                                                                                                                                                         | Assume a hostile network and install target; fail closed                                                                                                                                                                                                                                                                                   |
+| **UV and Python artifact checksums**     | Verified against a `.sha256` sidecar fetched at install time from the same server as the download (a missing sidecar is not an error) | SHA-256 of the exact UV and Python distributions is resolved at `ivaldi build` time and pinned in the payload's `.ivaldi-security.json`; a missing or malformed checksum fails the build                            | Same build-time pins as `secure`                                                                                                                                                                                                                                                                                                           |
+| **UV and Python installation**           | Downloaded at first run by Ivaldi (UV) or `uv python install` (Python)                                                                | Downloaded at first run and verified against the build-time pins; missing or mismatched pins fail closed                                                                                                            | Exact pinned archives are embedded in the payload; no network download for UV or Python at install time; embedded hashes are verified before extraction                                                                                                                                                                                    |
+| **Dependency installation**              | `uv pip install` with the configured arguments and index                                                                              | Same as `default` (not hash-pinned)                                                                                                                                                                                 | Build generates `.ivaldi-requirements.txt` with `uv pip compile --generate-hashes`; install runs with `--require-hashes`, so every wheel or sdist is verified against its pinned hash before install/build. Network downloads are allowed unless `app.build.include_wheels = true` embeds wheels. `--no-verify-hashes` is rejected         |
+| **Dependencies without wheels**          | Built from sdist at install time                                                                                                      | Built from sdist at install time                                                                                                                                                                                    | Sdist is hash-verified and then built at install time; `app.build.include_wheels = true` can prebuild and embed wheels instead                                                                                                                                                                                                             |
+| **Insecure TLS options**                 | Passed through as configured                                                                                                          | Build warns and install rejects `--native-tls`, `--allow-insecure-host`, `--no-verify*`, `--insecure`, `--trusted-host`, `--no-check-certificate`, and `--disable-tls` in `uv`/`python` install args and build args | Same as `secure`                                                                                                                                                                                                                                                                                                                           |
+| **TLS environment overrides**            | Inherited                                                                                                                             | Scrubbed from uv/pip installs: `UV_INSECURE_HOST`, `UV_NATIVE_TLS`, `PIP_TRUSTED_HOST`, `PIP_CERT`, `PIP_CLIENT_CERT`, `SSL_CERT_FILE`, `SSL_CERT_DIR`, `REQUESTS_CA_BUNDLE`, `CURL_CA_BUNDLE`                      | Same as `secure`                                                                                                                                                                                                                                                                                                                           |
+| **Install directory permissions**        | OS umask                                                                                                                              | Data/install directories are `0700` on Unix; launcher copies are not group/world-writable                                                                                                                           | Same as `secure`                                                                                                                                                                                                                                                                                                                           |
+| **Payload and installed-data integrity** | Payload checksum verified on every run; cached extraction reused                                                                      | Same as `default`                                                                                                                                                                                                   | Build writes a dist integrity manifest whose hash is stored in the launcher footer. Cached extractions are verified against it and re-extracted on mismatch; the installed `dist` is verified on every run (embedded archives are skipped at runtime and verified individually at install time). Payload checksum is verified on every run |
+| **Wrapped-app environment**              | Inherited                                                                                                                             | Inherited                                                                                                                                                                                                           | All `PYTHON*` environment variables (`PYTHONPATH`, `PYTHONHOME`, `PYTHONSTARTUP`, `PYTHONUSERBASE`, `PYTHONINSPECT`, `PYTHONEXECUTABLE`, `PYTHONNOUSERSITE`, `PYTHONSAFEPATH`, `PYTHONWARNINGS`, etc.) are removed before spawning (proxy mode) or initialising/executing (executor mode) the application                                  |
+| **Python version resolution**            | Passed to `uv python install` as configured                                                                                           | A partial `python.version` (for example `3.14`) resolves to the latest matching patch release at build time; the exact resolved artifact is pinned                                                                  | Same as `secure`                                                                                                                                                                                                                                                                                                                           |
+| **`python.install_args`**                | Passed to `uv python install`                                                                                                         | Not applied (the pinned Python archive is installed directly)                                                                                                                                                       | Not applied                                                                                                                                                                                                                                                                                                                                |
+| **Admin, PATH, and alias behavior**      | Follows platform settings                                                                                                             | Follows platform settings                                                                                                                                                                                           | Follows platform settings                                                                                                                                                                                                                                                                                                                  |
 
 Notes:
 
@@ -136,7 +132,6 @@ Notes:
 ## Configuration Flags
 
 All default settings and flags are visible in [`crates/ivaldi-core/src/settings.rs`](https://github.com/FionnT/Ivaldi/blob/main/crates/ivaldi-core/src/settings.rs) and `ivaldi.schema.json`.
-
 
 ```yaml
 [app]
@@ -154,17 +149,17 @@ All default settings and flags are visible in [`crates/ivaldi-core/src/settings.
       - `default` (default)
       - `secure`
       - `strict`
-  entrypoint: 
+  entrypoint:
     description: The entrypoint for your application. Can be a module e.g. `mycli` or a specific command, e.g. `mycli:main`
     type: str
     example: mycli:main
-  include: 
-    description: Controls which source files are copied to Ivaldi's clean wheel-build stage. 
+  include:
+    description: Controls which source files are copied to Ivaldi's clean wheel-build stage.
     note: `pyproject.toml` is always included. Add any files referenced by the build configuration, such as a README or license.
     type: list[glob]
     example: ["*.py"]
-  exclude: 
-    description: Specify files to exclude by a matching pattern. 
+  exclude:
+    description: Specify files to exclude by a matching pattern.
     note: If a file would be excluded, but a more specific include would include it, it is superseded by include
     type: list[glob]
     example: ["*.pyc"]
@@ -184,26 +179,26 @@ All default settings and flags are visible in [`crates/ivaldi-core/src/settings.
     type: list[flag]
     example: ["--compile",]
 [darwin, windows, linux]:
-  location: 
+  location:
     description: The name for a specific subdirectory to install the project to, inside the per-user data directory for that platform (`~/Library/Application Support`, `$XDG_DATA_HOME` or `~/.local/share`, `%LOCALAPPDATA%`)
     type: str
     example: mycli
   add_to_path:
     description: When true, Ivaldi copies the launcher into the platform bin directory (`~/.local/bin` on macOS and Linux, `%LOCALAPPDATA%\Microsoft\WindowsApps` on Windows)
     type: bool
-  alias: 
+  alias:
     description: In Unix-like systems, adds an idempotent managed alias pointing to that copy.
-    note: Attempts to locate the active shell's startup file (`.zshrc`, `.bash_profile`, `.bashrc`, Fish's `config.fish`, or `.profile` as applicable). 
+    note: Attempts to locate the active shell's startup file (`.zshrc`, `.bash_profile`, `.bashrc`, Fish's `config.fish`, or `.profile` as applicable).
     When false, no command alias is installed. Your command might still be accessible if `add_to_path` was `true`
     type: string
-  admin: 
+  admin:
     description: Requires sudo/administrator privileges for installation or application runs.
-    note: Ivaldi does not elevate itself. It stops and asks to be rerun with sudo (or as Administrator on Windows). 
-    values: 
+    note: Ivaldi does not elevate itself. It stops and asks to be rerun with sudo (or as Administrator on Windows).
+    values:
       - `install` requires sudo only for first-run installation. exits after installation so the application can subsequently be run without elevation.
       - `run` requires sudo only for running the installed application.
       - `true` requires sudo for running and installation.
-      - `false` never requires them. 
+      - `false` never requires them.
     type: Literal[true, false, 'install', 'run']
 [launcher]:
   description: Native launcher metadata and icon settings (`company-name`, `product-name`, `file-description`, `icon`).
@@ -226,9 +221,6 @@ All default settings and flags are visible in [`crates/ivaldi-core/src/settings.
     example: ./static/mycli.png
 
 ```
-  
-
-
 
 ## Development
 
@@ -242,7 +234,6 @@ python scripts/build_rust.py
 cargo fmt --all -- --check
 cargo clippy --all-targets --all-features --workspace -- -D warnings
 cargo test --release --workspace
-python scripts/check_rust_coverage.py --minimum 95
 pytest -q
 
 # Build a platform-tagged wheel containing the launcher host and extension
@@ -256,7 +247,6 @@ python scripts/check_macos_keychain.py
 ```
 
 The workspace enforces strict Clippy lints (`clippy::all`, `correctness`, `suspicious`, `complexity`, `perf`, `style`, `unwrap_used`, `expect_used`, `panic`, `todo`, `unimplemented`, `unreachable`, and `dbg_macro`). The Rust coverage check enforces at least 95% line coverage.
-
 
 ## Migrating from the Python-based release
 
