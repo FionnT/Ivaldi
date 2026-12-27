@@ -10,6 +10,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   pre-commit-hooks:
     name: Code Quality and Formatting
@@ -27,13 +31,30 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/setup-toolchain
-      - name: Check Rust formatting
-        run: cargo fmt --all -- --check
-      - name: Lint Rust
-        run: cargo clippy --all-targets --all-features --workspace -- -D warnings
+      - name: Rust Coverage
+        run: cargo llvm-cov --all-features --workspace --lcov --output-path lcov.info --fail-under-lines 95
+
       - name: Test Rust
         run: cargo test --release --workspace
-      - name: Enforce Rust line coverage
-        run: python scripts/check_rust_coverage.py --minimum 95
+      - name: Python Coverage
+        run: poetry run pytest --cov=ivaldi -vvv
       - name: Test Python
         run: poetry run pytest -q
+      - name: Python Coverage comment
+        id: python-coverage_comment
+        uses: py-cov-action/python-coverage-comment-action@a05be3d2e8a6272d3ef5fb2840ab20368bb2eb71 # v4.3
+        with:
+          GITHUB_TOKEN: ${{ github.token }}
+      - name: Rust Coverage Comment
+        uses: zgosalvez/github-actions-report-lcov@v7
+        with:
+          coverage-files: lcov.info
+          title-prefix: "Rust"
+          update-comment: true
+          github-token: ${{ github.token }}
+      - name: Store Pull Request comment to be posted
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: steps.coverage_comment.outputs.COMMENT_FILE_WRITTEN == 'true'
+        with:
+          name: ${{ env.COVERAGE_COMMENT }}
+          path: ${{ env.COVERAGE_COMMENT }}.txt

@@ -14,6 +14,9 @@ inputs:
   rust-tools:
     description: Rust toolset to install
     default: "rustfmt, clippy, llvm-tools-preview"
+  rust-packages:
+    description: Rust packages to install
+    default: "cargo-llvm-cov"
 
 runs:
   using: composite
@@ -40,3 +43,6 @@ runs:
       with:
         toolchain: ${{ inputs.rust-branch }}
         components: ${{ inputs.rust-tools }}
+    - name: Install Rust packages
+      shell: bash
+      run: cargo install ${{ inputs.rust-packages }}
