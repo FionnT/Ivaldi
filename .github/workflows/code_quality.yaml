@@ -36,6 +36,9 @@ jobs:
       - name: Rust Coverage
         run: cargo llvm-cov --release --all-features --workspace --lcov --output-path lcov.info --fail-under-lines 95
 
+      - name: Build native launcher host and extension
+        run: poetry run python scripts/build_rust.py
+
       - name: Python Coverage
         run: poetry run pytest --cov=ivaldi -vvv
 
