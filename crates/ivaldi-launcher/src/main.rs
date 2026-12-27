@@ -76,7 +76,7 @@ fn application() -> Result<i32> {
     }
 
     if settings.config.security.is_strict() && install::is_installed(&settings) {
-        security::verify_installed_dist(&settings.dist, &bundled_dist)?;
+        security::verify_installed_runtime(&settings.dist, &bundled_dist)?;
     }
 
     if settings.config.platform.admin.needs("run") && !is_admin() {

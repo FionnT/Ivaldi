@@ -6,12 +6,37 @@ use std::io::{Read, Seek, SeekFrom};
 use std::path::{Component, Path, PathBuf};
 
 pub const PAYLOAD_MAGIC: &[u8; 16] = b"IVALDI-PAYLOAD01";
-const FOOTER_LEN: u64 = 8 + 32 + 16;
+pub const FOOTER_LEN: u64 = 8 + 32 + 32 + 16;
 
 pub struct PayloadInfo {
     pub payload_offset: u64,
     pub payload_len: u64,
     pub checksum: [u8; 32],
+    /// SHA-256 of `dist/.ivaldi-dist-manifest.json`, or all zeros when the payload has no manifest.
+    pub manifest_checksum: [u8; 32],
+}
+
+pub fn build_footer(
+    payload_len: u64,
+    checksum: &[u8; 32],
+    manifest_checksum: &[u8; 32],
+) -> Vec<u8> {
+    let mut footer = Vec::with_capacity(FOOTER_LEN as usize);
+    footer.extend_from_slice(&payload_len.to_le_bytes());
+    footer.extend_from_slice(checksum);
+    footer.extend_from_slice(manifest_checksum);
+    footer.extend_from_slice(PAYLOAD_MAGIC);
+    footer
+}
+
+pub fn dist_manifest_checksum(dist: &Path) -> Result<[u8; 32]> {
+    let path = dist.join(crate::security::DIST_MANIFEST);
+    let mut checksum = [0u8; 32];
+    if path.is_file() {
+        let bytes = fs::read(&path)?;
+        checksum.copy_from_slice(&Sha256::digest(&bytes));
+    }
+    Ok(checksum)
 }
 
 pub fn read_payload_info(exe: &Path) -> Result<PayloadInfo> {
@@ -22,17 +47,18 @@ pub fn read_payload_info(exe: &Path) -> Result<PayloadInfo> {
         bail!("launcher does not contain an Ivaldi payload");
     }
     file.seek(SeekFrom::End(-(FOOTER_LEN as i64)))?;
-    let mut footer = [0u8; 56];
+    let mut footer = [0u8; FOOTER_LEN as usize];
     file.read_exact(&mut footer)?;
-    let mut_len = &footer[..8];
     let payload_len = {
         let mut bytes = [0u8; 8];
-        bytes.copy_from_slice(mut_len);
+        bytes.copy_from_slice(&footer[..8]);
         u64::from_le_bytes(bytes)
     };
     let mut checksum = [0u8; 32];
     checksum.copy_from_slice(&footer[8..40]);
-    if &footer[40..56] != PAYLOAD_MAGIC {
+    let mut manifest_checksum = [0u8; 32];
+    manifest_checksum.copy_from_slice(&footer[40..72]);
+    if &footer[72..88] != PAYLOAD_MAGIC {
         bail!("launcher payload magic is missing or invalid");
     }
     if payload_len > size.saturating_sub(FOOTER_LEN) {
@@ -42,6 +68,7 @@ pub fn read_payload_info(exe: &Path) -> Result<PayloadInfo> {
         payload_offset: size - FOOTER_LEN - payload_len,
         payload_len,
         checksum,
+        manifest_checksum,
     })
 }
 
@@ -66,10 +93,7 @@ fn extract_payload_with_cache(exe: &Path, cache_root: &Path) -> Result<PathBuf> 
 
     let hash = hex_prefix(&info.checksum, 16);
     let destination = cache_root.join("ivaldi").join("payloads").join(&hash);
-    let cache_present = destination.join("dist").join("ivaldi.toml").is_file();
-    // Strict payloads are never reused from cache: re-extract fresh so a tampered extraction
-    // cannot persist between runs.
-    if cache_present && !payload_is_strict(&payload) {
+    if cache_is_valid(&destination, &info.manifest_checksum) {
         return Ok(destination);
     }
 
@@ -83,9 +107,23 @@ fn extract_payload_with_cache(exe: &Path, cache_root: &Path) -> Result<PathBuf> 
     }
     fs::create_dir_all(&temporary)?;
 
+    let manifest_checksum = info.manifest_checksum;
     let result = extract_tar_gz(&payload, &temporary).and_then(|_| {
         if !temporary.join("dist").join("ivaldi.toml").is_file() {
             bail!("launcher payload does not contain dist/ivaldi.toml");
+        }
+        if manifest_checksum.iter().any(|byte| *byte != 0) {
+            let manifest_path = temporary.join("dist").join(crate::security::DIST_MANIFEST);
+            let bytes = fs::read(&manifest_path).with_context(|| {
+                format!(
+                    "launcher payload does not contain {}",
+                    manifest_path.display()
+                )
+            })?;
+            let actual = Sha256::digest(&bytes);
+            if actual.as_slice() != manifest_checksum {
+                bail!("launcher payload manifest checksum verification failed");
+            }
         }
         if destination.exists() {
             fs::remove_dir_all(&destination).ok();
@@ -99,31 +137,34 @@ fn extract_payload_with_cache(exe: &Path, cache_root: &Path) -> Result<PathBuf> 
     result
 }
 
-/// Peek at `dist/ivaldi.toml` inside the verified payload to decide whether the payload is a
-/// strict-tier build. Any parse/extraction failure falls back to `false` (existing cache behavior).
-fn payload_is_strict(payload: &[u8]) -> bool {
-    let Ok(Some(content)) = peek_dist_config(payload) else {
+/// A cached extraction is reusable when its manifest matches the trusted footer checksum and
+/// every non-artifact file matches the manifest. Embedded archives are verified individually
+/// against their pinned checksums before they are extracted during installation.
+fn cache_is_valid(destination: &Path, manifest_checksum: &[u8; 32]) -> bool {
+    let dist = destination.join("dist");
+    if !dist.join("ivaldi.toml").is_file() {
+        return false;
+    }
+    if manifest_checksum.iter().all(|byte| *byte == 0) {
+        return true;
+    }
+    let manifest_path = dist.join(crate::security::DIST_MANIFEST);
+    let Ok(bytes) = fs::read(&manifest_path) else {
         return false;
     };
-    match crate::config::parse_config(&content) {
-        Ok(config) => config.security.is_strict(),
-        Err(_) => false,
+    let actual = Sha256::digest(&bytes);
+    if actual.as_slice() != manifest_checksum {
+        return false;
     }
-}
-
-fn peek_dist_config(payload: &[u8]) -> Result<Option<String>> {
-    let decoder = GzDecoder::new(payload);
-    let mut archive = tar::Archive::new(decoder);
-    for entry in archive.entries()? {
-        let mut entry = entry?;
-        let path = entry.path()?.into_owned();
-        if path == Path::new("dist").join("ivaldi.toml") {
-            let mut content = String::new();
-            entry.read_to_string(&mut content)?;
-            return Ok(Some(content));
-        }
-    }
-    Ok(None)
+    let Ok(manifest) = serde_json::from_slice::<crate::security::DistManifest>(&bytes) else {
+        return false;
+    };
+    crate::security::verify_dist_manifest_excluding(
+        &dist,
+        &manifest,
+        &[crate::security::ARTIFACTS_DIR],
+    )
+    .is_ok()
 }
 
 fn extract_tar_gz(bytes: &[u8], destination: &Path) -> Result<()> {
@@ -236,6 +277,7 @@ mod tests {
         bytes.extend_from_slice(&payload);
         bytes.extend_from_slice(&(payload.len() as u64).to_le_bytes());
         bytes.extend_from_slice(&digest);
+        bytes.extend_from_slice(&[0u8; 32]);
         bytes.extend_from_slice(PAYLOAD_MAGIC);
         let mut f = File::create(&exe)?;
         f.write_all(&bytes)?;
@@ -265,6 +307,7 @@ mod error_tests {
         let file = root.join("bad");
         let mut data = b"host".to_vec();
         data.extend_from_slice(&(999u64).to_le_bytes());
+        data.extend_from_slice(&[0u8; 32]);
         data.extend_from_slice(&[0u8; 32]);
         data.extend_from_slice(PAYLOAD_MAGIC);
         let mut f = File::create(&file)?;
@@ -299,6 +342,7 @@ mod error_tests {
         let mut bytes = b"host".to_vec();
         bytes.extend_from_slice(&payload);
         bytes.extend_from_slice(&(payload.len() as u64).to_le_bytes());
+        bytes.extend_from_slice(&[0u8; 32]);
         bytes.extend_from_slice(&[0u8; 32]);
         bytes.extend_from_slice(PAYLOAD_MAGIC);
         fs::write(&exe, bytes)?;
@@ -350,6 +394,7 @@ mod success_tests {
         bytes.extend_from_slice(&payload);
         bytes.extend_from_slice(&(payload.len() as u64).to_le_bytes());
         bytes.extend_from_slice(&digest);
+        bytes.extend_from_slice(&[0u8; 32]);
         bytes.extend_from_slice(PAYLOAD_MAGIC);
         fs::write(&exe, bytes)?;
         let cache = root.join("cache");
@@ -391,6 +436,7 @@ mod success_tests {
         bytes.extend_from_slice(&payload);
         bytes.extend_from_slice(&(payload.len() as u64).to_le_bytes());
         bytes.extend_from_slice(&digest);
+        bytes.extend_from_slice(&[0u8; 32]);
         bytes.extend_from_slice(PAYLOAD_MAGIC);
         fs::write(&exe, bytes)?;
         Ok(exe)
@@ -398,22 +444,103 @@ mod success_tests {
 
     const BASE_CONFIG: &str = "[app]\nmode = \"proxy\"\nentrypoint = \"pkg:main\"\n[python]\nversion = \"3.14.5\"\n[darwin]\nlocation = \"app\"\nalias = \"app\"\n[linux]\nlocation = \"app\"\nalias = \"app\"\n[windows]\nlocation = \"app\"\nalias = \"app\"\n";
 
+    fn launcher_with_entries(
+        root: &Path,
+        entries: &[(&str, &[u8])],
+        manifest_checksum: [u8; 32],
+    ) -> Result<PathBuf, Box<dyn std::error::Error>> {
+        let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
+        {
+            let mut builder = tar::Builder::new(&mut encoder);
+            for (name, data) in entries {
+                let mut header = tar::Header::new_gnu();
+                header.set_size(data.len() as u64);
+                header.set_mode(0o644);
+                header.set_cksum();
+                builder.append_data(&mut header, *name, *data)?;
+            }
+            builder.finish()?;
+        }
+        let payload = encoder.finish()?;
+        let digest: [u8; 32] = Sha256::digest(&payload).into();
+        let exe = root.join("launcher");
+        let mut bytes = b"host".to_vec();
+        bytes.extend_from_slice(&payload);
+        bytes.extend_from_slice(&build_footer(
+            payload.len() as u64,
+            &digest,
+            &manifest_checksum,
+        ));
+        fs::write(&exe, bytes)?;
+        Ok(exe)
+    }
+
     #[test]
-    fn strict_payload_is_reextracted_fresh() -> Result<(), Box<dyn std::error::Error>> {
+    fn manifest_payload_reuses_verified_cache_and_reextracts_on_tamper(
+    ) -> Result<(), Box<dyn std::error::Error>> {
         let root =
             std::env::temp_dir().join(format!("ivaldi-payload-strict-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
         fs::create_dir_all(&root)?;
 
-        let strict_config = BASE_CONFIG.replace("[app]\n", "[app]\nsecurity = \"strict\"\n");
-        let strict = launcher_with_config(&root, &strict_config)?;
+        let config = BASE_CONFIG.replace("[app]\n", "[app]\nsecurity = \"strict\"\n");
+        let artifact = b"artifact";
+        let mut files = std::collections::BTreeMap::new();
+        files.insert(
+            "ivaldi.toml".to_string(),
+            crate::security::sha256_bytes(config.as_bytes()),
+        );
+        files.insert(
+            ".ivaldi-artifacts/uv.tar.gz".to_string(),
+            crate::security::sha256_bytes(artifact),
+        );
+        let manifest = crate::security::DistManifest { files };
+        let manifest_bytes = serde_json::to_vec(&manifest)?;
+        let manifest_checksum: [u8; 32] = Sha256::digest(&manifest_bytes).into();
+        let entries: Vec<(&str, &[u8])> = vec![
+            ("dist/ivaldi.toml", config.as_bytes()),
+            ("dist/.ivaldi-dist-manifest.json", manifest_bytes.as_slice()),
+            ("dist/.ivaldi-artifacts/uv.tar.gz", artifact),
+        ];
+        let exe = launcher_with_entries(&root, &entries, manifest_checksum)?;
         let cache = root.join("strict-cache");
-        let first = extract_payload_with_cache(&strict, &cache)?;
+        let first = extract_payload_with_cache(&exe, &cache)?;
         assert!(first.join("dist/ivaldi.toml").is_file());
-        fs::write(first.join("stale"), "x")?;
-        let second = extract_payload_with_cache(&strict, &cache)?;
+
+        // A valid cache is reused without re-extraction.
+        let marker = first.join("marker");
+        fs::write(&marker, "kept")?;
+        let second = extract_payload_with_cache(&exe, &cache)?;
         assert_eq!(first, second);
-        assert!(!second.join("stale").exists());
+        assert!(second.join("marker").is_file());
+
+        // Embedded artifacts are skipped during cache verification; they are hash-checked
+        // individually before extraction at install time.
+        fs::write(second.join("dist/.ivaldi-artifacts/uv.tar.gz"), b"tampered")?;
+        let third = extract_payload_with_cache(&exe, &cache)?;
+        assert_eq!(
+            fs::read(third.join("dist/.ivaldi-artifacts/uv.tar.gz"))?,
+            b"tampered"
+        );
+
+        // A tampered manifest or config invalidates the cache and forces a fresh extraction.
+        fs::write(third.join("dist/ivaldi.toml"), b"tampered")?;
+        let fourth = extract_payload_with_cache(&exe, &cache)?;
+        assert_eq!(fs::read_to_string(fourth.join("dist/ivaldi.toml"))?, config);
+        assert!(!fourth.join("marker").exists());
+        assert_eq!(
+            fs::read(fourth.join("dist/.ivaldi-artifacts/uv.tar.gz"))?,
+            artifact
+        );
+
+        let unexpected = fourth.join("dist/unexpected.txt");
+        fs::write(&unexpected, "x")?;
+        let fifth = extract_payload_with_cache(&exe, &cache)?;
+        assert!(!fifth.join("dist/unexpected.txt").exists());
+
+        // A footer manifest checksum that disagrees with the archive is rejected.
+        let wrong = launcher_with_entries(&root, &entries, [9u8; 32])?;
+        assert!(extract_payload_with_cache(&wrong, &root.join("wrong-cache")).is_err());
 
         let default = launcher_with_config(&root, BASE_CONFIG)?;
         let default_cache = root.join("default-cache");
@@ -460,6 +587,7 @@ mod extraction_error_tests {
         bytes.extend_from_slice(payload);
         bytes.extend_from_slice(&(payload.len() as u64).to_le_bytes());
         bytes.extend_from_slice(&digest);
+        bytes.extend_from_slice(&[0u8; 32]);
         bytes.extend_from_slice(PAYLOAD_MAGIC);
         fs::write(&exe, bytes)?;
         Ok(exe)

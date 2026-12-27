@@ -94,8 +94,9 @@ def test_pyo3_assemble_launcher_writes_payload(temp_path):
 
     raw = output.read_bytes()
     assert raw.startswith(b"HOST")
-    payload_len = struct.unpack("<Q", raw[-56:-48])[0]
-    digest = raw[-48:-16]
+    payload_len = struct.unpack("<Q", raw[-88:-80])[0]
+    digest = raw[-80:-48]
+    assert raw[-48:-16] == b"\0" * 32
     assert raw[-16:] == PAYLOAD_MAGIC
     payload = raw[4 : 4 + payload_len]
     assert hashlib.sha256(payload).digest() == digest

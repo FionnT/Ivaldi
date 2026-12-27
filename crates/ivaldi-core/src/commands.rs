@@ -688,7 +688,7 @@ pub fn uninstall_command(location: &Path) -> Result<()> {
 
 fn verify_strict_install(settings: &crate::paths::Settings, bundled: &Path) -> Result<()> {
     if settings.config.security.is_strict() && is_installed(settings) {
-        security::verify_installed_dist(&settings.dist, bundled)?;
+        security::verify_installed_runtime(&settings.dist, bundled)?;
     }
     Ok(())
 }

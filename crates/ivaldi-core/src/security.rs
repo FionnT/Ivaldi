@@ -609,9 +609,28 @@ pub fn write_dist_manifest(dist: &Path) -> Result<DistManifest> {
 }
 
 pub fn verify_dist_manifest(installed: &Path, manifest: &DistManifest) -> Result<()> {
+    verify_dist_manifest_excluding(installed, manifest, &[])
+}
+
+pub fn verify_dist_manifest_excluding(
+    installed: &Path,
+    manifest: &DistManifest,
+    ignore_prefixes: &[&str],
+) -> Result<()> {
     let mut actual = BTreeMap::new();
     relative_files(installed, installed, &mut actual)?;
+    let ignored = |relative: &str| {
+        ignore_prefixes.iter().any(|prefix| {
+            relative == *prefix
+                || relative
+                    .strip_prefix(prefix)
+                    .is_some_and(|rest| rest.starts_with('/'))
+        })
+    };
     for (relative, expected) in &manifest.files {
+        if ignored(relative) {
+            continue;
+        }
         match actual.get(relative) {
             Some(found) if found == expected => {}
             Some(_) => bail!("installed application file has been modified: {relative}"),
@@ -619,6 +638,9 @@ pub fn verify_dist_manifest(installed: &Path, manifest: &DistManifest) -> Result
         }
     }
     for relative in actual.keys() {
+        if ignored(relative) {
+            continue;
+        }
         if !manifest.files.contains_key(relative) {
             bail!("installed application contains an unexpected file: {relative}");
         }
@@ -626,9 +648,8 @@ pub fn verify_dist_manifest(installed: &Path, manifest: &DistManifest) -> Result
     Ok(())
 }
 
-pub fn verify_installed_dist(installed: &Path, trusted: &Path) -> Result<()> {
+fn verify_manifest_pair(installed: &Path, trusted: &Path) -> Result<DistManifest> {
     let trusted_manifest = DistManifest::load(trusted)?;
-    verify_dist_manifest(installed, &trusted_manifest)?;
     let installed_manifest = installed.join(DIST_MANIFEST);
     let trusted_manifest_path = trusted.join(DIST_MANIFEST);
     if !installed_manifest.is_file() {
@@ -637,7 +658,19 @@ pub fn verify_installed_dist(installed: &Path, trusted: &Path) -> Result<()> {
     if fs::read(&installed_manifest)? != fs::read(&trusted_manifest_path)? {
         bail!("installed application integrity manifest does not match the launcher payload");
     }
-    Ok(())
+    Ok(trusted_manifest)
+}
+
+pub fn verify_installed_dist(installed: &Path, trusted: &Path) -> Result<()> {
+    let manifest = verify_manifest_pair(installed, trusted)?;
+    verify_dist_manifest(installed, &manifest)
+}
+
+/// Runtime verification skips embedded UV/Python archives: they are verified individually at
+/// install time and are not used again once the application is installed.
+pub fn verify_installed_runtime(installed: &Path, trusted: &Path) -> Result<()> {
+    let manifest = verify_manifest_pair(installed, trusted)?;
+    verify_dist_manifest_excluding(installed, &manifest, &[ARTIFACTS_DIR])
 }
 
 pub fn write_bytes_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
@@ -798,6 +831,23 @@ mod tests {
         assert!(verify_installed_dist(&installed, &dist).is_err());
         fs::remove_file(installed.join("extra.txt"))?;
         verify_installed_dist(&installed, &dist)?;
+
+        // Runtime verification skips embedded archives (verified individually at install time).
+        let artifact_dir = dist.join(ARTIFACTS_DIR);
+        fs::create_dir_all(&artifact_dir)?;
+        fs::write(artifact_dir.join("uv.tar.gz"), b"artifact")?;
+        let manifest = write_dist_manifest(&dist)?;
+        fs::create_dir_all(installed.join(ARTIFACTS_DIR))?;
+        fs::copy(
+            artifact_dir.join("uv.tar.gz"),
+            installed.join(ARTIFACTS_DIR).join("uv.tar.gz"),
+        )?;
+        fs::copy(dist.join(DIST_MANIFEST), installed.join(DIST_MANIFEST))?;
+        verify_installed_dist(&installed, &dist)?;
+        fs::write(installed.join(ARTIFACTS_DIR).join("uv.tar.gz"), b"tampered")?;
+        assert!(verify_installed_dist(&installed, &dist).is_err());
+        verify_installed_runtime(&installed, &dist)?;
+        assert!(manifest.files.contains_key(".ivaldi-artifacts/uv.tar.gz"));
 
         let security = SecurityManifest {
             security: "secure".to_string(),
