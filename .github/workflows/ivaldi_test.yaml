@@ -1,10 +1,50 @@
-name: Publish to Test PyPi
+name: Publish to Test PyPI
 on:
   push:
     branches: ["main"]
 jobs:
+  build-wheels:
+    name: Build platform wheels
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install poetry
+        run: pipx install poetry
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.15.3"
+          cache: "poetry"
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-cargo-${{ hashFiles('rust-toolchain.toml', '**/Cargo.lock') }}
+          restore-keys: ${{ runner.os }}-cargo-
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cache/uv
+            ~/Library/Caches/uv
+            ~/AppData/Local/uv/cache
+          key: ${{ runner.os }}-uv-${{ hashFiles('pyproject.toml', 'poetry.lock') }}
+          restore-keys: ${{ runner.os }}-uv-
+      - run: poetry install --only main,dev
+      - name: Build platform wheel with native launcher
+        run: poetry run python scripts/build_wheel.py
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: wheels-${{ matrix.os }}
+          path: dist/*.whl
   publish-to-testpypi:
-    name: Publish Python to TestPyPI
+    name: Publish to TestPyPI
+    needs: build-wheels
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -13,19 +53,10 @@ jobs:
       name: testpypi
       url: https://test.pypi.org/p/ivaldi
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@v4
         with:
-          submodules: "true"
-          fetch-depth: 0
-          token: ${{ secrets.GITHUB_TOKEN }}
-      - name: Install poetry
-        run: pipx install poetry
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          python-version: "3.15.3"
-          cache: "poetry" # caching pip dependencies
-      - run: poetry install --only main
-      - run: poetry build
+          path: dist
+          merge-multiple: true
       - name: Publish to TestPyPI
         uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
         with:

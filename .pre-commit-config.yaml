@@ -5,3 +5,16 @@ repos:
         - id: ruff-check
           args: [ --fix, --unsafe-fixes]
         - id: ruff-format
+-   repo: local
+    hooks:
+        -   id: cargo-fmt
+            name: cargo fmt
+            entry: cargo fmt --all -- --check
+            language: system
+            types: [rust]
+        -   id: cargo-clippy
+            name: cargo clippy
+            entry: cargo clippy --all-targets --all-features --workspace -- -D warnings
+            language: system
+            pass_filenames: false
+            types: [rust]
