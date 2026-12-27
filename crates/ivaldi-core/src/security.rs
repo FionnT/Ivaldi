@@ -24,7 +24,6 @@ const FORBIDDEN_ARG_PREFIXES: &[&str] = &[
     "--trusted-host",
     "--no-check-certificate",
     "--disable-tls",
-    "--no-binary",
 ];
 
 /// Environment variables that can disable TLS verification or override the trust store for uv/pip.
@@ -703,7 +702,7 @@ mod tests {
         assert!(validate_security_args(Security::Strict, &args, "uv.install_args").is_err());
         let native = vec!["--native-tls".to_string()];
         assert!(validate_security_args(Security::Secure, &native, "uv.build_args").is_err());
-        for bypass in ["--no-verify-hashes", "--no-binary", "--no-binary=:all:"] {
+        for bypass in ["--no-verify-hashes", "--no-verify-hashes=true"] {
             let args = vec![bypass.to_string()];
             assert!(
                 validate_security_args(Security::Strict, &args, "uv.install_args").is_err(),

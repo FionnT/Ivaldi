@@ -83,7 +83,7 @@
             "strict"
           ],
           "default": "default",
-          "description": "Security tier: 'default' keeps current behavior, 'secure' pins downloaded artifact checksums at build time and hardens the install surface, and 'strict' additionally embeds the UV and Python artifacts (no install-time downloads for those), hash-pins dependency installs and restricts them to wheels (dependency downloads may still use the network unless app.build.include_wheels embeds them), verifies the installed payload on every run, and scrubs Python environment variables. For secure/strict, a partial python.version resolves to the latest matching patch release at build time and python.install_args are not applied."
+          "description": "Security tier: 'default' keeps current behavior, 'secure' pins downloaded artifact checksums at build time and hardens the install surface, and 'strict' additionally embeds the UV and Python artifacts (no install-time downloads for those), hash-pins dependency installs so every wheel or sdist is verified against its pinned hash before use (dependency downloads may still use the network unless app.build.include_wheels embeds them), verifies the installed payload on every run, and scrubs Python environment variables. For secure/strict, a partial python.version resolves to the latest matching patch release at build time and python.install_args are not applied. Under strict, dependencies without published wheels are built from their hash-verified sdist at install time."
         },
         "version": {
           "type": "string",

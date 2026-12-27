@@ -843,8 +843,9 @@ pub fn install_project(settings: &Settings) -> Result<()> {
 
 /// Strict dependency install: install exclusively from a hashed requirements file.
 ///
-/// `--require-hashes --only-binary :all:` force every dependency to be a pinned, hash-verified
-/// wheel. `--directory` (and the working directory) keep relative `./<wheel>` entries resolvable.
+/// `--require-hashes` verifies every wheel or sdist against its pinned hash before it is
+/// installed or built. `--directory` (and the working directory) keep relative `./<wheel>`
+/// entries resolvable.
 fn install_project_strict(settings: &Settings) -> Result<()> {
     let requirements = settings.dist.join(REQUIREMENTS_FILE);
     if !requirements.is_file() {
@@ -865,8 +866,6 @@ fn install_project_strict(settings: &Settings) -> Result<()> {
     }
     command
         .arg("--require-hashes")
-        .arg("--only-binary")
-        .arg(":all:")
         .arg("--python")
         .arg(absolute_path(&settings.python))
         .arg("--cache-dir")
@@ -1784,8 +1783,7 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn strict_project_install_requires_hashes_and_binary_only(
-    ) -> Result<(), Box<dyn std::error::Error>> {
+    fn strict_project_install_requires_hashes() -> Result<(), Box<dyn std::error::Error>> {
         let root = temp_root("strict-project")?;
         let mut settings = settings_for(&root)?;
         settings.config.security = crate::config::Security::Strict;
@@ -1808,8 +1806,7 @@ mod tests {
         install_project(&settings)?;
         let recorded = fs::read_to_string(&args_file)?;
         assert!(recorded.contains("--require-hashes"), "{recorded}");
-        assert!(recorded.contains("--only-binary"), "{recorded}");
-        assert!(recorded.contains(":all:"), "{recorded}");
+        assert!(!recorded.contains("--only-binary"), "{recorded}");
         assert!(recorded.contains("-r"), "{recorded}");
         assert!(recorded.contains(".ivaldi-requirements.txt"), "{recorded}");
         assert!(recorded.contains("--no-index"), "{recorded}");
@@ -1856,11 +1853,7 @@ mod tests {
         let hashes = recorded
             .find("--require-hashes")
             .ok_or("missing hashes flag")?;
-        let binary = recorded
-            .find("--only-binary")
-            .ok_or("missing binary flag")?;
         assert!(user_arg < hashes, "{recorded}");
-        assert!(user_arg < binary, "{recorded}");
         assert_eq!(fs::read_to_string(&env_file)?, "missing");
 
         settings.config.uv.install_args = vec!["--no-verify-hashes".to_string()];

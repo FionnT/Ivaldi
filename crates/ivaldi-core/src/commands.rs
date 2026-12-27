@@ -427,9 +427,7 @@ fn write_strict_requirements(
         .arg("pip")
         .arg("compile")
         .arg(input_name)
-        .arg("--generate-hashes")
-        .arg("--only-binary")
-        .arg(":all:");
+        .arg("--generate-hashes");
     if include_wheels {
         command.arg("--no-index").arg("--find-links").arg(".");
     }
@@ -453,18 +451,8 @@ fn write_strict_requirements(
         if !stderr.is_empty() {
             eprint!("{stderr}");
         }
-        let lower = stderr.to_ascii_lowercase();
-        let wheel_only_failure = lower.contains("no usable wheels")
-            || lower.contains("building from source is disabled")
-            || lower.contains("wheels are required")
-            || lower.contains("no wheels");
-        if wheel_only_failure {
-            bail!(
-                "app.security = \"strict\" requires every dependency to provide a wheel, but uv pip compile failed because at least one dependency has no usable wheel.\nHint: set `[app.build] include_wheels = true` in ivaldi.toml so Ivaldi prebuilds and embeds dependency wheels at build time, or lower `app.security` to \"secure\" or \"default\"."
-            );
-        }
         bail!(
-            "app.security = strict requires wheel-only dependencies: uv pip compile failed - exited with code {:?}",
+            "app.security = strict could not generate hash-pinned requirements: uv pip compile failed - exited with code {:?}",
             output.status.code().unwrap_or(1)
         );
     }
@@ -1609,8 +1597,6 @@ mod security_build_tests {
         for expected in [
             "compile",
             "--generate-hashes",
-            "--only-binary",
-            ":all:",
             "--no-index",
             "--find-links",
             "--python-version",
@@ -1619,6 +1605,7 @@ mod security_build_tests {
         ] {
             assert!(args.contains(expected), "missing argument {expected:?}");
         }
+        assert!(!args.contains("--only-binary"), "{args}");
         assert_eq!(
             fs::read_to_string(&input_log)?,
             "./demo-1.0.0-py3-none-any.whl[server]\n"
@@ -1633,21 +1620,10 @@ mod security_build_tests {
             .err()
             .ok_or("expected compile failure")?
             .to_string();
-        assert!(generic.contains("wheel-only dependencies"), "{generic}");
-        assert!(!dist.join(".ivaldi-requirements.in").exists());
-
-        let no_wheels = root.join("uv-no-wheels");
-        fs::write(
-            &no_wheels,
-            "#!/bin/sh\necho 'error: proxy-tools has no usable wheels and only proxy-tools is available' >&2\nexit 1\n",
-        )?;
-        fs::set_permissions(&no_wheels, fs::Permissions::from_mode(0o755))?;
-        let error = write_strict_requirements(&no_wheels, &dist, "demo.whl", &[], false, None)
-            .err()
-            .ok_or("expected wheel-only failure")?
-            .to_string();
-        assert!(error.contains("include_wheels = true"), "{error}");
-        assert!(error.contains("app.security"), "{error}");
+        assert!(
+            generic.contains("could not generate hash-pinned requirements"),
+            "{generic}"
+        );
         assert!(!dist.join(".ivaldi-requirements.in").exists());
         fs::remove_dir_all(root).ok();
         Ok(())
