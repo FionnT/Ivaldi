@@ -116,6 +116,33 @@ pub fn wheel_requirement(wheel: &Path, all_extras: bool) -> Result<String> {
     Ok(requirement)
 }
 
+pub fn validate_wheel_contents(wheel: &Path) -> Result<()> {
+    let file = fs::File::open(wheel)?;
+    let mut archive = zip::ZipArchive::new(file)?;
+    let mut has_package_file = false;
+    for index in 0..archive.len() {
+        let name = archive.by_index(index)?.name().to_string();
+        if name.ends_with('/') {
+            continue;
+        }
+        let top_level_is_metadata = name
+            .split('/')
+            .next()
+            .is_some_and(|component| component.ends_with(".dist-info"));
+        if !top_level_is_metadata {
+            has_package_file = true;
+            break;
+        }
+    }
+    if !has_package_file {
+        anyhow::bail!(
+            "Project wheel contains no package files: {}",
+            wheel.display()
+        );
+    }
+    Ok(())
+}
+
 pub fn build_project_wheel(uv: &Path, stage: &Path, dist: &Path) -> Result<String> {
     fs::create_dir_all(dist)?;
     let output = std::process::Command::new(uv)
@@ -142,6 +169,7 @@ pub fn build_project_wheel(uv: &Path, stage: &Path, dist: &Path) -> Result<Strin
         .last()
         .cloned()
         .ok_or_else(|| anyhow::anyhow!("Project wheel build produced no wheel"))?;
+    validate_wheel_contents(&wheel)?;
     let wheel_name = wheel
         .file_name()
         .and_then(|name| name.to_str())
@@ -264,11 +292,17 @@ mod tests {
         let dist = root.join("dist");
         fs::create_dir_all(&stage)?;
         fs::create_dir_all(&dist)?;
+        let valid_wheel = root.join("valid.whl");
+        let mut archive = zip::ZipWriter::new(fs::File::create(&valid_wheel)?);
+        archive.start_file("demo/__init__.py", SimpleFileOptions::default())?;
+        archive.write_all(b"x")?;
+        archive.finish()?;
         let script = root.join("uv");
         fs::write(
             &script,
             format!(
-                "#!/bin/sh\ntouch '{}'\n",
+                "#!/bin/sh\ncp '{}' '{}'\n",
+                valid_wheel.display(),
                 dist.join("demo-1.0-py3-none-any.whl").display()
             ),
         )?;
@@ -277,11 +311,44 @@ mod tests {
         assert_eq!(wheel, "demo-1.0-py3-none-any.whl");
         assert_eq!(fs::read_to_string(dist.join(".ivaldi-wheel"))?, wheel);
 
+        let empty = root.join("empty");
+        fs::create_dir_all(&empty)?;
+        let empty_script = root.join("uv-empty");
+        fs::write(
+            &empty_script,
+            format!(
+                "#!/bin/sh\ntouch '{}'\n",
+                empty.join("demo-1.0-py3-none-any.whl").display()
+            ),
+        )?;
+        fs::set_permissions(&empty_script, fs::Permissions::from_mode(0o755))?;
+        assert!(build_project_wheel(&empty_script, &stage, &empty).is_err());
+
         let failing = root.join("uv-fail");
         fs::write(&failing, "#!/bin/sh\nexit 3\n")?;
         fs::set_permissions(&failing, fs::Permissions::from_mode(0o755))?;
         assert!(build_project_wheel(&failing, &stage, &dist).is_err());
         assert!(build_project_wheel(&root.join("missing-uv"), &stage, &dist).is_err());
+        fs::remove_dir_all(root).ok();
+        Ok(())
+    }
+
+    #[test]
+    fn rejects_wheels_without_package_files() -> Result<(), Box<dyn std::error::Error>> {
+        let root = temp_dir("empty-wheel")?;
+        let wheel = root.join("empty-1.0-py3-none-any.whl");
+        let mut archive = zip::ZipWriter::new(fs::File::create(&wheel)?);
+        archive.start_file("empty-1.0.dist-info/METADATA", SimpleFileOptions::default())?;
+        archive.write_all(b"Name: empty\n")?;
+        archive.finish()?;
+        assert!(validate_wheel_contents(&wheel).is_err());
+
+        let populated = root.join("populated-1.0-py3-none-any.whl");
+        let mut archive = zip::ZipWriter::new(fs::File::create(&populated)?);
+        archive.start_file("populated/__init__.py", SimpleFileOptions::default())?;
+        archive.write_all(b"x")?;
+        archive.finish()?;
+        assert!(validate_wheel_contents(&populated).is_ok());
         fs::remove_dir_all(root).ok();
         Ok(())
     }

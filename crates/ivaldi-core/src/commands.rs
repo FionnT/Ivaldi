@@ -2,6 +2,7 @@ use anyhow::{anyhow, bail, Context, Result};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::assemble::assemble_launcher;
 use crate::build::{
@@ -306,6 +307,30 @@ pub fn build_command(location: &Path) -> Result<PathBuf> {
     build_command_with(location, &cwd, None)
 }
 
+struct BuildStage {
+    path: PathBuf,
+}
+
+impl BuildStage {
+    fn create() -> Self {
+        static NEXT_ID: AtomicU64 = AtomicU64::new(0);
+        let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+        let path =
+            std::env::temp_dir().join(format!("ivaldi-build-stage-{}-{id}", std::process::id()));
+        Self { path }
+    }
+
+    fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
+impl Drop for BuildStage {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.path);
+    }
+}
+
 fn build_command_with(location: &Path, cwd: &Path, uv_override: Option<&Path>) -> Result<PathBuf> {
     let config_file = find_config_file(cwd)?;
     let project = config_file
@@ -319,10 +344,9 @@ fn build_command_with(location: &Path, cwd: &Path, uv_override: Option<&Path>) -
     validate_launcher(&settings_json, &project)?;
     let output_dir = project.join("dist");
     let dist = location.join("dist");
-    let stage = location.join("stage");
+    let stage = BuildStage::create();
     fs::create_dir_all(&dist)?;
-    fs::create_dir_all(&stage)?;
-    prepare_build(&project, &stage, &dist)?;
+    prepare_build(&project, stage.path(), &dist)?;
 
     let include: Vec<String> = settings_json["app"]["include"]
         .as_array()
@@ -336,13 +360,13 @@ fn build_command_with(location: &Path, cwd: &Path, uv_override: Option<&Path>) -
         .flatten()
         .filter_map(|value| value.as_str().map(str::to_string))
         .collect();
-    collect_to_stage(&project, &stage, &include, &exclude)?;
+    collect_to_stage(&project, stage.path(), &include, &exclude)?;
 
     let uv = match uv_override {
         Some(path) => path.to_path_buf(),
         None => find_uv(&settings_json, Some(location))?,
     };
-    let wheel_name = build_project_wheel(&uv, &stage, &dist)?;
+    let wheel_name = build_project_wheel(&uv, stage.path(), &dist)?;
     let wheel = dist.join(&wheel_name);
     let include_wheels = settings_json["app"]["build"]["include_wheels"]
         .as_bool()
@@ -733,20 +757,32 @@ mod command_tests {
         let host = location.join("_bin/ivaldi-launcher");
         fs::create_dir_all(host.parent().ok_or("missing parent")?)?;
         fs::write(&host, b"HOST")?;
+        let valid_wheel = root.join("valid.whl");
+        let mut archive = zip::ZipWriter::new(fs::File::create(&valid_wheel)?);
+        archive.start_file("pkg/__init__.py", zip::write::SimpleFileOptions::default())?;
+        use std::io::Write;
+        archive.write_all(b"x")?;
+        archive.finish()?;
         let uv = root.join("uv");
         fs::write(
             &uv,
-            "#!/bin/sh\nif [ \"$1\" = \"build\" ]; then\n  while [ $# -gt 0 ]; do if [ \"$1\" = \"--out-dir\" ]; then out=\"$2\"; fi; shift; done\n  touch \"$out/demo-1.0.0-py3-none-any.whl\"\nelse\n  while [ $# -gt 0 ]; do if [ \"$1\" = \"--wheel-dir\" ]; then out=\"$2\"; fi; shift; done\n  touch \"$out/dep-1.0-py3-none-any.whl\"\nfi\nexit 0\n",
-        )
-        ?;
+            format!(
+                "#!/bin/sh\nif [ \"$1\" = \"build\" ]; then\n  while [ $# -gt 0 ]; do if [ \"$1\" = \"--out-dir\" ]; then out=\"$2\"; fi; shift; done\n  cp '{}' \"$out/demo-1.0.0-py3-none-any.whl\"\nelse\n  while [ $# -gt 0 ]; do if [ \"$1\" = \"--wheel-dir\" ]; then out=\"$2\"; fi; shift; done\n  touch \"$out/dep-1.0-py3-none-any.whl\"\nfi\nexit 0\n",
+                valid_wheel.display()
+            ),
+        )?;
         fs::set_permissions(&uv, fs::Permissions::from_mode(0o755))?;
         let output = build_command_with(&location, &project, Some(&uv))?;
         assert!(output.is_file());
         assert!(output.to_string_lossy().ends_with("demo"));
+        assert!(!location.join("stage").exists());
         assert!(location.join("dist/dep-1.0-py3-none-any.whl").is_file());
         fs::write(
             &uv,
-            "#!/bin/sh\nif [ \"$1\" = \"build\" ]; then\n  while [ $# -gt 0 ]; do if [ \"$1\" = \"--out-dir\" ]; then out=\"$2\"; fi; shift; done\n  touch \"$out/demo-1.0.0-py3-none-any.whl\"\n  exit 0\nfi\nexit 1\n",
+            format!(
+                "#!/bin/sh\nif [ \"$1\" = \"build\" ]; then\n  while [ $# -gt 0 ]; do if [ \"$1\" = \"--out-dir\" ]; then out=\"$2\"; fi; shift; done\n  cp '{}' \"$out/demo-1.0.0-py3-none-any.whl\"\n  exit 0\nfi\nexit 1\n",
+                valid_wheel.display()
+            ),
         )?;
         fs::set_permissions(&uv, fs::Permissions::from_mode(0o755))?;
         assert!(build_command_with(&location, &project, Some(&uv)).is_err());

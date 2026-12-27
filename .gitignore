@@ -235,7 +235,6 @@ dist/*
 !.git/hooks/.pre-commit-config.yaml
 
 ivaldi/dist/*
-ivaldi/stage/*
 ivaldi/_bin/
 *.pyd
 **/__pycache__
@@ -244,5 +243,4 @@ __pycache__
 **/*.pyc
 ivaldi/**/*.pyc
 
-!ivaldi/stage/.gitkeep
 !ivaldi/dist/.gitkeep

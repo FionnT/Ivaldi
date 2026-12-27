@@ -36,7 +36,7 @@ python-source = "."
 module-name = "ivaldi._ivaldi"
 features = ["pyo3/extension-module"]
 include = ["ivaldi/_bin/*"]
-exclude = ["ivaldi/stage/*", "ivaldi/dist/*"]
+exclude = ["ivaldi/dist/*"]
 
 [tool.coverage.run]
 relative_files = true
