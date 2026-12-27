@@ -22,12 +22,24 @@ build-backend = "maturin"
 [tool.poetry]
 packages = [{ include = "ivaldi", from = "." }]
 include = [
-  { path = "ivaldi/_bin/*", format = ["wheel"] },
-  { path = "ivaldi/_ivaldi*", format = ["wheel"] },
-  { path = "crates/**/*", format = ["sdist"] },
-  { path = "scripts/*", format = ["sdist"] },
-  { path = "Cargo.toml", format = ["sdist"] },
-  { path = "Cargo.lock", format = ["sdist"] },
+  { path = "ivaldi/_bin/*", format = [
+    "wheel",
+  ] },
+  { path = "ivaldi/_ivaldi*", format = [
+    "wheel",
+  ] },
+  { path = "crates/**/*", format = [
+    "sdist",
+  ] },
+  { path = "scripts/*", format = [
+    "sdist",
+  ] },
+  { path = "Cargo.toml", format = [
+    "sdist",
+  ] },
+  { path = "Cargo.lock", format = [
+    "sdist",
+  ] },
 ]
 
 [tool.maturin]
@@ -47,4 +59,8 @@ dev = [
   "ruff (>=0.17.8,<0.18.0)",
   "pytest (>=9.2.0,<10.0.0)",
   "ty (>=1.5.0,<2.0.0)",
+  "prek (>=0.6.2)",
+  "poetry (>=2.5.3)",
+  "pytest-coverage (>=0.0)",
+  "poetry-plugin-up (>=0.9.0,<0.10.0)",
 ]

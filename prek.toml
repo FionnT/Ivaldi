@@ -3,35 +3,25 @@
 #:schema https://www.schemastore.org/prek.json
 
 [[repos]]
-repo = "https://github.com/astral-sh/ruff-pre-commit"
-rev = "v0.16.0"
+repo = "local"
 hooks = [
-  {
-    id = "ruff-check",
-    args = [
-      "--fix",
-      "--unsafe-fixes"
-    ]
-  },
-  { id = "ruff-format" }
+  { id = "ruff", name = "ruff format", language = "system", entry = ".venv/bin/ruff format", pass_filenames = false },
+  { id = "ruff", name = "ruff check", language = "system", entry = ".venv/bin/ruff check", pass_filenames = false },
 ]
 
 [[repos]]
 repo = "local"
 hooks = [
-  {
-    id = "cargo-fmt",
-    name = "cargo fmt",
-    entry = "cargo fmt --all -- --check",
-    language = "system",
-    types = ["rust"]
-  },
-  {
-    id = "cargo-clippy",
-    name = "cargo clippy",
-    entry = "cargo clippy --all-targets --all-features --workspace -- -D warnings",
-    language = "system",
-    pass_filenames = false,
-    types = ["rust"]
-  }
+  { id = "ty", name = "ty", language = "system", entry = ".venv/bin/ty check", pass_filenames = false },
+]
+
+[[repos]]
+repo = "local"
+hooks = [
+  { id = "cargo-fmt", name = "cargo fmt", entry = "cargo fmt --all -- --check", language = "system", types = [
+    "rust",
+  ] },
+  { id = "cargo-clippy", name = "cargo clippy", entry = "cargo clippy --all-targets --all-features --workspace -- -D warnings", language = "system", pass_filenames = false, types = [
+    "rust",
+  ] },
 ]
