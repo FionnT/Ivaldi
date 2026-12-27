@@ -14,7 +14,14 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
       - uses: ./.github/actions/setup-toolchain
+      - name: Set version from latest git tag
+        shell: bash
+        run: |
+          latest_tag=$(git describe --tags --abbrev=0)
+          poetry run python scripts/set_version.py "${latest_tag}.dev${{ github.run_number }}"
       - uses: ./.github/actions/build-wheel
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

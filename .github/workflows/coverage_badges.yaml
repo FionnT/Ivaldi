@@ -1,0 +1,68 @@
+name: Coverage Badges
+
+on:
+  push:
+    branches: ["main"]
+
+permissions:
+  contents: write
+  actions: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  update-badges:
+    name: Update Coverage Badges
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: "3.15.3"
+      - name: Fetch coverage reports from the merged pull request
+        id: fetch
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          pr_head_sha=$(gh api "repos/${GITHUB_REPOSITORY}/commits/${GITHUB_SHA}/pulls" --jq '[.[] | select(.merged_at != null)][0].head.sha // empty')
+          if [ -z "$pr_head_sha" ]; then
+            echo "No merged pull request is associated with ${GITHUB_SHA}; skipping badge update"
+            exit 0
+          fi
+          run_id=$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/code_quality.yaml/runs?head_sha=${pr_head_sha}&status=success&per_page=1" --jq '.workflow_runs[0].id // empty')
+          if [ -z "$run_id" ]; then
+            echo "No successful Code Quality and Tests run found for ${pr_head_sha}; skipping badge update"
+            exit 0
+          fi
+          gh run download "$run_id" --name coverage-reports --dir coverage-reports
+          echo "found=true" >> "$GITHUB_OUTPUT"
+      - name: Generate coverage badges
+        if: steps.fetch.outputs.found == 'true'
+        run: python scripts/coverage_badges.py coverage-reports/lcov.info coverage-reports/python-coverage.json --output-dir badges
+      - name: Publish badges to coverage-badges branch
+        if: steps.fetch.outputs.found == 'true'
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          git config --global user.name "github-actions[bot]"
+          git config --global user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          remote="https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+          if git ls-remote --exit-code --heads "$remote" coverage-badges >/dev/null 2>&1; then
+            git clone --depth 1 --branch coverage-badges "$remote" badge-repo
+          else
+            git init badge-repo
+            git -C badge-repo checkout -b coverage-badges
+            git -C badge-repo remote add origin "$remote"
+          fi
+          cp badges/*.svg badge-repo/
+          git -C badge-repo add --all
+          if git -C badge-repo diff --cached --quiet; then
+            echo "Coverage badges unchanged"
+          else
+            git -C badge-repo commit -m "Update coverage badges"
+            git -C badge-repo push origin coverage-badges
+          fi
