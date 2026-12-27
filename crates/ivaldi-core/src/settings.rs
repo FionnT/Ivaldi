@@ -199,7 +199,6 @@ use serde_json::{json, Map, Value};
 
 #[derive(Debug, Serialize)]
 pub struct ParsedSettings {
-    pub mode: String,
     pub app: AppSettings,
     pub uv: UvSettings,
     pub uvx: UvxSettings,
@@ -224,6 +223,7 @@ pub struct AppInstallSettings {
 
 #[derive(Debug, Serialize)]
 pub struct AppSettings {
+    pub mode: String,
     pub version: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub entrypoint: Option<String>,
@@ -339,6 +339,7 @@ pub fn parse_settings_json(config_path: &Path, system: &str) -> Result<String> {
     check_keys(
         app,
         &[
+            "mode",
             "version",
             "entrypoint",
             "include",
@@ -390,9 +391,12 @@ pub fn parse_settings_json(config_path: &Path, system: &str) -> Result<String> {
         "platform",
     )?;
 
-    let mode = optional_string(&root, "mode")?.unwrap_or_else(|| "proxy".to_string());
+    if root.get("mode").is_some() {
+        bail!("mode must be set under [app] (app.mode)");
+    }
+    let mode = optional_string(app, "mode")?.unwrap_or_else(|| "proxy".to_string());
     if mode != "proxy" && mode != "executor" {
-        bail!("mode must be 'proxy' or 'executor'");
+        bail!("app.mode must be 'proxy' or 'executor'");
     }
     let default_exclude = vec![
         "**/__pycache__/**".to_string(),
@@ -404,6 +408,7 @@ pub fn parse_settings_json(config_path: &Path, system: &str) -> Result<String> {
         "**/*.pyd".to_string(),
     ];
     let app_settings = AppSettings {
+        mode,
         version: optional_string(app, "version")?.unwrap_or_else(|| "0.0.1".to_string()),
         entrypoint: optional_string(app, "entrypoint")?,
         include: string_array(app, "include", Vec::new())?,
@@ -429,7 +434,7 @@ pub fn parse_settings_json(config_path: &Path, system: &str) -> Result<String> {
         "--compile-bytecode".to_string(),
     ];
     let uv_version = optional_string(uv, "version")?
-        .unwrap_or_else(|| "latest".to_string())
+        .unwrap_or_else(|| "0.14.0".to_string())
         .replace('/', "");
     let uv_repo = optional_string(uv, "repo")?
         .unwrap_or_else(|| "https://releases.astral.sh/github/uv/releases/download".to_string());
@@ -458,7 +463,6 @@ pub fn parse_settings_json(config_path: &Path, system: &str) -> Result<String> {
         Some(_) => bail!("platform.admin must be true, false, 'run', or 'install'"),
     };
     let parsed = ParsedSettings {
-        mode,
         app: app_settings,
         uv: UvSettings {
             location: optional_string(uv, "location")?,
@@ -641,7 +645,7 @@ mod parsing_tests {
 
     fn config(extra: &str) -> String {
         format!(
-            "mode = \"executor\"\n[app]\nentrypoint = \"pkg:main\"\ninclude = [\"pkg/**/*\"]\nbuild = {{ include_wheels = true, all_extras = true }}\ninstall = {{ strict = true }}\n[uv]\nversion = \"0.12.3\"\nbuild_args = [\"--native-tls\"]\n[uvx]\nbuild_args = [\"--isolated\"]\n[python]\nversion = \"3.14.5\"\n[launcher]\ncompany-name = \"Example\"\nproduct-name = \"Demo\"\nfile-description = \"Demo CLI\"\nicon = \"icon.png\"\n[darwin]\nlocation = \"example.app\"\nalias = \"example\"\nadmin = \"install\"\n[linux]\nlocation = \"example\"\nalias = \"example\"\n[windows]\nlocation = \"Example\"\nalias = \"example\"\n{extra}"
+            "[app]\nmode = \"executor\"\nentrypoint = \"pkg:main\"\ninclude = [\"pkg/**/*\"]\nbuild = {{ include_wheels = true, all_extras = true }}\ninstall = {{ strict = true }}\n[uv]\nversion = \"0.12.3\"\nbuild_args = [\"--native-tls\"]\n[uvx]\nbuild_args = [\"--isolated\"]\n[python]\nversion = \"3.14.5\"\n[launcher]\ncompany-name = \"Example\"\nproduct-name = \"Demo\"\nfile-description = \"Demo CLI\"\nicon = \"icon.png\"\n[darwin]\nlocation = \"example.app\"\nalias = \"example\"\nadmin = \"install\"\n[linux]\nlocation = \"example\"\nalias = \"example\"\n[windows]\nlocation = \"Example\"\nalias = \"example\"\n{extra}"
         )
     }
 
@@ -652,7 +656,7 @@ mod parsing_tests {
         std::fs::write(&path, config(""))?;
         let json = parse_settings_json(&path, "darwin")?;
         let value: Value = serde_json::from_str(&json)?;
-        assert_eq!(value["mode"], "executor");
+        assert_eq!(value["app"]["mode"], "executor");
         assert_eq!(value["app"]["build"]["include_wheels"], true);
         assert_eq!(value["app"]["install"]["compile_bytecode"], true);
         assert_eq!(value["launcher"]["company_name"], "Example");
@@ -696,6 +700,7 @@ mod parsing_tests {
             "[app]\nunknown = true\n".to_string(),
             "[app]\nentrypoint = \"pkg:main\"\n".to_string(),
             config("").replace("mode = \"executor\"", "mode = \"other\""),
+            format!("mode = \"executor\"\n{}", config("")),
             config("").replace("admin = \"install\"", "admin = \"sometimes\""),
             config("").replace("include_wheels = true", "include_wheels = \"yes\""),
         ] {
@@ -728,9 +733,9 @@ mod more_parsing_tests {
         let minimal = "[app]\nentrypoint=\"pkg:main\"\n[python]\nversion=\"3.14\"\n[darwin]\nlocation=\"app\"\nadd_to_path=false\n[linux]\nlocation=\"app\"\nadd_to_path=false\n[windows]\nlocation=\"app\"\nadd_to_path=false\n";
         std::fs::write(&path, minimal)?;
         let value: Value = serde_json::from_str(&parse_settings_json(&path, "darwin")?)?;
-        assert_eq!(value["mode"], "proxy");
+        assert_eq!(value["app"]["mode"], "proxy");
         assert_eq!(value["app"]["version"], "0.0.1");
-        assert_eq!(value["uv"]["version"], "latest");
+        assert_eq!(value["uv"]["version"], "0.14.0");
         assert_eq!(
             value["uv"]["repo"],
             "https://releases.astral.sh/github/uv/releases/download"

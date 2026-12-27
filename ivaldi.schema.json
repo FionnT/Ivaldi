@@ -10,15 +10,6 @@
     "python"
   ],
   "properties": {
-    "mode": {
-      "type": "string",
-      "enum": [
-        "proxy",
-        "executor"
-      ],
-      "default": "proxy",
-      "description": "Launch mode: 'proxy' spawns the managed Python interpreter, while 'executor' runs the wrapped application in-process inside the compiled launcher."
-    },
     "app": {
       "$ref": "#/$defs/app"
     },
@@ -75,6 +66,15 @@
         "entrypoint"
       ],
       "properties": {
+        "mode": {
+          "type": "string",
+          "enum": [
+            "proxy",
+            "executor"
+          ],
+          "default": "proxy",
+          "description": "Launch mode: 'proxy' spawns the managed Python interpreter, while 'executor' runs the wrapped application in-process inside the compiled launcher."
+        },
         "version": {
           "type": "string",
           "description": "Fallback application version when project or built wheel metadata does not provide one.",

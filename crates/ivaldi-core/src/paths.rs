@@ -192,7 +192,7 @@ mod tests {
 
     fn config() -> Result<Config, Box<dyn std::error::Error>> {
         Ok(crate::config::parse_config(
-            "mode = \"proxy\"\n[app]\nentrypoint = \"pkg:main\"\n[python]\nversion = \"3.14.5\"\n[darwin]\nlocation = \"example.app\"\nalias = \"example\"\n[linux]\nlocation = \"example.app\"\nalias = \"example\"\n[windows]\nlocation = \"example.app\"\nalias = \"example\"\n",
+            "[app]\nmode = \"proxy\"\nentrypoint = \"pkg:main\"\n[python]\nversion = \"3.14.5\"\n[darwin]\nlocation = \"example.app\"\nalias = \"example\"\n[linux]\nlocation = \"example.app\"\nalias = \"example\"\n[windows]\nlocation = \"example.app\"\nalias = \"example\"\n",
         )?)
     }
 

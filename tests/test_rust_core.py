@@ -16,8 +16,9 @@ PAYLOAD_MAGIC = b"IVALDI-PAYLOAD01"
 def write_config(path, mode="executor"):
     system = platform.system().lower()
     path.write_text(
-        f'mode = "{mode}"\n'
-        "[app]\nentrypoint = 'pkg:main'\n"
+        "[app]\n"
+        f"mode = '{mode}'\n"
+        "entrypoint = 'pkg:main'\n"
         "[python]\nversion = '3.14.5'\n"
         "[uv]\nversion = '0.12.3'\n"
         f"[{system}]\nlocation = 'com.example.rust-core'\nalias = 'rust-core'\n",
@@ -62,7 +63,7 @@ def test_pyo3_settings_and_toml_helpers(temp_path):
     config = temp_path / "ivaldi.toml"
     write_config(config, mode="proxy")
     parsed = _ivaldi.parse_settings_json_rs(str(config), platform.system().lower())
-    assert '"mode":"proxy"' in parsed
+    assert '"app":{"mode":"proxy"' in parsed
     assert _ivaldi.format_toml_key("company name") == '"company name"'
     assert _ivaldi.format_toml_value('["one", "two"]') == '["one", "two"]'
     destination = temp_path / "generated.toml"
@@ -110,3 +111,5 @@ def test_schema_uses_native_launcher_section():
     schema = json.loads((Path(__file__).resolve().parents[1] / "ivaldi.schema.json").read_text(encoding="utf-8"))
     assert "launcher" in schema["properties"]
     assert "build_args" not in schema["$defs"]["launcher"]["properties"]
+    assert "mode" in schema["$defs"]["app"]["properties"]
+    assert "mode" not in schema["properties"]

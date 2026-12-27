@@ -189,7 +189,7 @@ fn find_uv_with(
     let Some(root) = tools_root else {
         bail!("Could not find uv on PATH; install uv or configure Ivaldi build tools");
     };
-    let version = settings_json["uv"]["version"].as_str().unwrap_or("latest");
+    let version = settings_json["uv"]["version"].as_str().unwrap_or("0.14.0");
     let repo = settings_json["uv"]["repo"]
         .as_str()
         .unwrap_or("https://releases.astral.sh/github/uv/releases/download");
@@ -223,7 +223,7 @@ fn find_uv_in(
             }
         }
     }
-    let version = settings_json["uv"]["version"].as_str().unwrap_or("latest");
+    let version = settings_json["uv"]["version"].as_str().unwrap_or("0.14.0");
     if let Some(root) = tools_root {
         let directory = root.join(".tools").join(version).join("bin");
         let name = if cfg!(target_os = "windows") {
@@ -670,7 +670,7 @@ mod tests {
         let config = location.join("dist/ivaldi.toml");
         fs::write(
             &config,
-            "mode = \"proxy\"\n[app]\nentrypoint = \"pkg:main\"\n[python]\nversion = \"3.14.5\"\n[darwin]\nlocation = \"example.app\"\nalias = \"example\"\n[linux]\nlocation = \"example\"\nalias = \"example\"\n[windows]\nlocation = \"Example\"\nalias = \"example\"\n",
+            "[app]\nmode = \"proxy\"\nentrypoint = \"pkg:main\"\n[python]\nversion = \"3.14.5\"\n[darwin]\nlocation = \"example.app\"\nalias = \"example\"\n[linux]\nlocation = \"example\"\nalias = \"example\"\n[windows]\nlocation = \"Example\"\nalias = \"example\"\n",
         )
         ?;
         let settings = runtime_settings(&location)?;
@@ -728,7 +728,7 @@ mod command_tests {
         fs::write(
             location.join("dist/ivaldi.toml"),
             format!(
-                "mode = \"proxy\"\n[app]\nentrypoint = \"pkg:main\"\n[python]\nversion = \"3.14.5\"\n[uv]\nversion = \"0.12.3\"\n[darwin]\nlocation = \"cmd-test\"\nalias = \"cmd\"\nadd_to_path = false\nadmin = {admin}\n[linux]\nlocation = \"cmd-test\"\nalias = \"cmd\"\nadd_to_path = false\nadmin = {admin}\n[windows]\nlocation = \"cmd-test\"\nalias = \"cmd\"\nadd_to_path = false\nadmin = {admin}\n"
+                "[app]\nmode = \"proxy\"\nentrypoint = \"pkg:main\"\n[python]\nversion = \"3.14.5\"\n[uv]\nversion = \"0.12.3\"\n[darwin]\nlocation = \"cmd-test\"\nalias = \"cmd\"\nadd_to_path = false\nadmin = {admin}\n[linux]\nlocation = \"cmd-test\"\nalias = \"cmd\"\nadd_to_path = false\nadmin = {admin}\n[windows]\nlocation = \"cmd-test\"\nalias = \"cmd\"\nadd_to_path = false\nadmin = {admin}\n"
             ),
         )?;
         Ok(())
@@ -749,7 +749,7 @@ mod command_tests {
         ?;
         fs::write(
             project.join("ivaldi.toml"),
-            "mode = \"proxy\"\n[app]\nentrypoint = \"pkg:main\"\ninclude = [\"pkg/**/*\"]\n[app.build]\ninclude_wheels = true\n[launcher]\nicon = \"icon.png\"\n[uv]\nversion = \"0.12.3\"\n[python]\nversion = \"3.14.5\"\n[darwin]\nlocation = \"demo\"\nalias = \"demo\"\nadd_to_path = false\n[linux]\nlocation = \"demo\"\nalias = \"demo\"\nadd_to_path = false\n[windows]\nlocation = \"demo\"\nalias = \"demo\"\nadd_to_path = false\n",
+            "[app]\nmode = \"proxy\"\nentrypoint = \"pkg:main\"\ninclude = [\"pkg/**/*\"]\n[app.build]\ninclude_wheels = true\n[launcher]\nicon = \"icon.png\"\n[uv]\nversion = \"0.12.3\"\n[python]\nversion = \"3.14.5\"\n[darwin]\nlocation = \"demo\"\nalias = \"demo\"\nadd_to_path = false\n[linux]\nlocation = \"demo\"\nalias = \"demo\"\nadd_to_path = false\n[windows]\nlocation = \"demo\"\nalias = \"demo\"\nadd_to_path = false\n",
         )
         ?;
         let icon = project.join("icon.png");
@@ -911,7 +911,7 @@ mod extra_command_tests {
         fs::create_dir_all(location.join("dist"))?;
         fs::write(
             location.join("dist/ivaldi.toml"),
-            "mode = \"proxy\"\n[app]\nentrypoint = \"pkg:main\"\n[python]\nversion = \"3.14\"\n[darwin]\nlocation = \"x\"\nalias = \"x\"\nadd_to_path = false\nadmin = \"install\"\n[linux]\nlocation = \"x\"\nalias = \"x\"\nadd_to_path = false\nadmin = \"install\"\n[windows]\nlocation = \"x\"\nalias = \"x\"\nadd_to_path = false\nadmin = \"install\"\n",
+            "[app]\nmode = \"proxy\"\nentrypoint = \"pkg:main\"\n[python]\nversion = \"3.14\"\n[darwin]\nlocation = \"x\"\nalias = \"x\"\nadd_to_path = false\nadmin = \"install\"\n[linux]\nlocation = \"x\"\nalias = \"x\"\nadd_to_path = false\nadmin = \"install\"\n[windows]\nlocation = \"x\"\nalias = \"x\"\nadd_to_path = false\nadmin = \"install\"\n",
         )
         ?;
         let home = root.join("home");
@@ -927,7 +927,7 @@ mod extra_command_tests {
         fs::create_dir_all(location2.join("dist"))?;
         fs::write(
             location2.join("dist/ivaldi.toml"),
-            "mode = \"proxy\"\n[app]\nentrypoint = \"pkg:main\"\n[python]\nversion = \"3.14\"\n[darwin]\nlocation = \"y\"\nalias = \"y\"\nadd_to_path = false\nadmin = false\n[linux]\nlocation = \"y\"\nalias = \"y\"\nadd_to_path = false\nadmin = false\n[windows]\nlocation = \"y\"\nalias = \"y\"\nadd_to_path = false\nadmin = false\n",
+            "[app]\nmode = \"proxy\"\nentrypoint = \"pkg:main\"\n[python]\nversion = \"3.14\"\n[darwin]\nlocation = \"y\"\nalias = \"y\"\nadd_to_path = false\nadmin = false\n[linux]\nlocation = \"y\"\nalias = \"y\"\nadd_to_path = false\nadmin = false\n[windows]\nlocation = \"y\"\nalias = \"y\"\nadd_to_path = false\nadmin = false\n",
         )
         ?;
         assert!(application_command_for(&location2, &[], None, &home, "Darwin").is_err());

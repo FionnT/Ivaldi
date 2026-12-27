@@ -309,7 +309,7 @@ fn run_executor(settings: &Settings, args: &[String], executable: &Path) -> Resu
             .with_context(|| format!("could not load libpython from {}", libpython.display()))?
     };
 
-    unsafe {
+    let code = unsafe {
         if let Ok(py_initialize) = library.get::<unsafe extern "C" fn()>(b"Py_Initialize\0") {
             py_initialize();
         } else {
@@ -331,16 +331,21 @@ fn run_executor(settings: &Settings, args: &[String], executable: &Path) -> Resu
         if result != 0 {
             py_err_print();
             let _ = py_finalize();
-            return Ok(1);
+            1
+        } else {
+            let code = std::env::var("IVALDI_EXIT_CODE")
+                .ok()
+                .and_then(|value| value.parse::<i32>().ok())
+                .unwrap_or(0);
+            std::env::remove_var("IVALDI_EXIT_CODE");
+            let _ = py_finalize();
+            code
         }
-        let code = std::env::var("IVALDI_EXIT_CODE")
-            .ok()
-            .and_then(|value| value.parse::<i32>().ok())
-            .unwrap_or(0);
-        std::env::remove_var("IVALDI_EXIT_CODE");
-        let _ = py_finalize();
-        Ok(code)
-    }
+    };
+    // Keep libpython loaded: CPython registers thread-local destructors that point into it, so
+    // unloading it makes thread teardown jump into unmapped memory.
+    std::mem::forget(library);
+    Ok(code)
 }
 
 struct BootstrapLayout<'a> {
@@ -578,6 +583,54 @@ mod tests {
         Ok(())
     }
 
+    #[test]
+    fn parses_interpreter_flags_and_attached_targets() -> Result<(), Box<dyn std::error::Error>> {
+        let args = |values: &[&str]| {
+            values
+                .iter()
+                .map(|value| value.to_string())
+                .collect::<Vec<_>>()
+        };
+        let flagged = args(&[
+            "-v", "-E", "-s", "-S", "-u", "-B", "-O", "-OO", "-b", "-bb", "-d", "-i", "-q", "-P",
+            "-R", "-t", "-tt", "-x", "-X", "dev", "-W", "error", "-Xutf8", "-Wignore", "-c",
+            "pass",
+        ]);
+        let invocation = parse_python_invocation(&flagged).ok_or("missing flagged invocation")?;
+        assert!(matches!(invocation.target, PythonTarget::Code("pass")));
+        let attached_code = args(&["-cpass"]);
+        assert!(matches!(
+            parse_python_invocation(&attached_code)
+                .ok_or("missing attached code")?
+                .target,
+            PythonTarget::Code("pass")
+        ));
+        let attached_module = args(&["-mpkg.mod"]);
+        assert!(matches!(
+            parse_python_invocation(&attached_module)
+                .ok_or("missing attached module")?
+                .target,
+            PythonTarget::Module("pkg.mod")
+        ));
+        let missing_x = args(&["-X"]);
+        assert!(parse_python_invocation(&missing_x).is_none());
+        let missing_w = args(&["-W"]);
+        assert!(parse_python_invocation(&missing_w).is_none());
+
+        let layout = BootstrapLayout {
+            launcher: Path::new("/launcher"),
+            venv: Path::new("/venv"),
+            base: Path::new("/base"),
+            site_packages: Path::new("/venv/lib/site-packages"),
+            app_dir: Path::new("/app"),
+        };
+        let stdin_args = args(&["-"]);
+        let stdin = parse_python_invocation(&stdin_args).ok_or("missing stdin invocation")?;
+        let python_script = build_python_bootstrap_script(&layout, &stdin)?;
+        assert!(python_script.contains("sys.stdin.read()"));
+        Ok(())
+    }
+
     #[cfg(unix)]
     #[test]
     fn runs_proxy_with_fake_uv_and_finds_python_roots() -> Result<(), Box<dyn std::error::Error>> {
@@ -600,7 +653,7 @@ mod tests {
             format!("home = {}\n", bin.join("cpython-3.14.5/bin").display()),
         )?;
         let config = parse_config(
-            "mode = \"proxy\"\n[app]\nentrypoint = \"pkg:main\"\n[python]\nversion = \"3.14.5\"\n[darwin]\nlocation = \"app\"\nalias = \"app\"\n[linux]\nlocation = \"app\"\nalias = \"app\"\n[windows]\nlocation = \"app\"\nalias = \"app\"\n",
+            "[app]\nmode = \"proxy\"\nentrypoint = \"pkg:main\"\n[python]\nversion = \"3.14.5\"\n[darwin]\nlocation = \"app\"\nalias = \"app\"\n[linux]\nlocation = \"app\"\nalias = \"app\"\n[windows]\nlocation = \"app\"\nalias = \"app\"\n",
         )
         ?;
         let settings = crate::paths::set_platform_home(config)?;
@@ -695,7 +748,7 @@ mod executor_tests {
             ),
         )?;
         let config = parse_config(
-            "mode = \"executor\"\n[app]\nentrypoint = \"demo_mod:main\"\n[python]\nversion = \"3.14.5\"\n[darwin]\nlocation = \"app\"\nalias = \"app\"\n[linux]\nlocation = \"app\"\nalias = \"app\"\n[windows]\nlocation = \"app\"\nalias = \"app\"\n",
+            "[app]\nmode = \"executor\"\nentrypoint = \"demo_mod:main\"\n[python]\nversion = \"3.14.5\"\n[darwin]\nlocation = \"app\"\nalias = \"app\"\n[linux]\nlocation = \"app\"\nalias = \"app\"\n[windows]\nlocation = \"app\"\nalias = \"app\"\n",
         )
         ?;
         let mut settings = crate::paths::set_platform_home(config)?;
@@ -758,7 +811,7 @@ mod coverage_tests {
         let python = venv.join("bin/python");
         std::fs::write(&python, "")?;
         let config = parse_config(
-            "mode = \"proxy\"\n[app]\nentrypoint = \"pkg:main\"\n[python]\nversion = \"3.14.5\"\n[darwin]\nlocation = \"app\"\nalias = \"app\"\n[linux]\nlocation = \"app\"\nalias = \"app\"\n[windows]\nlocation = \"app\"\nalias = \"app\"\n",
+            "[app]\nmode = \"proxy\"\nentrypoint = \"pkg:main\"\n[python]\nversion = \"3.14.5\"\n[darwin]\nlocation = \"app\"\nalias = \"app\"\n[linux]\nlocation = \"app\"\nalias = \"app\"\n[windows]\nlocation = \"app\"\nalias = \"app\"\n",
         )
         ?;
         let settings = crate::paths::set_platform_home(config)?;

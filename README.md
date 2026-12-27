@@ -24,7 +24,7 @@ The implementation is split into a Rust workspace under `crates/`:
 
 The Python package is only a thin shim (`ivaldi/__init__.py` and `ivaldi/__main__.py`). Run `python scripts/build_rust.py` to build both the launcher host and PyO3 extension into the local package tree, or `python scripts/build_wheel.py` to build a platform-tagged wheel containing both artifacts.
 
-Set the top-level `mode` setting to `proxy` (default) to spawn the managed Python interpreter, or `executor` to load the UV-managed shared `libpython` into the launcher process and execute the wrapped application in-process.
+Set `app.mode` to `proxy` (default) to spawn the managed Python interpreter, or `executor` to load the UV-managed shared `libpython` into the launcher process and execute the wrapped application in-process.
 
 If dependency wheels are requested, Ivaldi uses `uv` from `PATH` when available, or a versioned local tool cache under `.tools/<uv.version>/bin`.
 
@@ -39,9 +39,8 @@ Run the compiled launcher with `--uninstall` to remove its installed runtime, co
 Add `ivaldi.toml` to the project being wrapped:
 
 ```toml
-mode = "proxy" # or "executor"
-
 [app]
+mode = "proxy" # or "executor"
 entrypoint = "my_package.cli:main"
 include = ["my_package/**/*", "README.md"]
 
@@ -114,6 +113,12 @@ All default settings and flags are visible in [`crates/ivaldi-core/src/settings.
 
 ```yaml
 [app]
+  mode:
+    description: Launch mode. `proxy` spawns the managed Python interpreter; `executor` runs the application in-process inside the compiled launcher.
+    type: str
+    values:
+      - `proxy` (default)
+      - `executor`
   entrypoint: 
     description: The entrypoint for your application. Can be a module e.g. `mycli` or a specific command, e.g. `mycli:main`
     type: str
@@ -223,4 +228,4 @@ The workspace enforces strict Clippy lints (`clippy::all`, `correctness`, `suspi
 - The previous metadata configuration section has been replaced by the native `[launcher]` section (`company-name`, `product-name`, `file-description`, `icon`). Legacy metadata `build_args` and underscore aliases are no longer accepted.
 - The launcher is built from the Rust workspace. Python internals were removed; the Python package is now only the public shim over `ivaldi._ivaldi`.
 - `pip install ivaldi` installs a platform-tagged wheel containing the prebuilt launcher host and the `abi3` PyO3 extension. Building from source requires Rust stable with the components listed in `rust-toolchain.toml`.
-- Top-level `mode = "proxy"` preserves subprocess execution; `mode = "executor"` runs the application in-process inside the launcher binary.
+- The launch mode lives under `[app]`: `mode = "proxy"` (default) preserves subprocess execution; `mode = "executor"` runs the application in-process inside the launcher binary.

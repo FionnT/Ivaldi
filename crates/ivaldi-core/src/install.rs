@@ -829,7 +829,7 @@ mod tests {
 
     fn settings_for(root: &Path) -> Result<Settings, Box<dyn std::error::Error>> {
         let config = crate::config::parse_config(
-            "mode = \"proxy\"\n[app]\nentrypoint = \"pkg:main\"\n[python]\nversion = \"3.14.5\"\n[darwin]\nlocation = \"app\"\nalias = \"app\"\n[linux]\nlocation = \"app\"\nalias = \"app\"\n[windows]\nlocation = \"app\"\nalias = \"app\"\n",
+            "[app]\nmode = \"proxy\"\nentrypoint = \"pkg:main\"\n[python]\nversion = \"3.14.5\"\n[darwin]\nlocation = \"app\"\nalias = \"app\"\n[linux]\nlocation = \"app\"\nalias = \"app\"\n[windows]\nlocation = \"app\"\nalias = \"app\"\n",
         )?;
         let mut settings = crate::paths::set_platform_home(config)?;
         settings.app = root.join("app");
@@ -1225,7 +1225,7 @@ mod more_tests {
 
     fn settings_for(root: &Path) -> Result<Settings, Box<dyn std::error::Error>> {
         let mut config = crate::config::parse_config(
-            "mode = \"proxy\"\n[app]\nentrypoint = \"pkg:main\"\n[python]\nversion = \"3.14.5\"\n[uv]\nversion = \"1.0\"\n[darwin]\nlocation = \"app\"\nalias = \"app\"\n[linux]\nlocation = \"app\"\nalias = \"app\"\n[windows]\nlocation = \"app\"\nalias = \"app\"\n",
+            "[app]\nmode = \"proxy\"\nentrypoint = \"pkg:main\"\n[python]\nversion = \"3.14.5\"\n[uv]\nversion = \"1.0\"\n[darwin]\nlocation = \"app\"\nalias = \"app\"\n[linux]\nlocation = \"app\"\nalias = \"app\"\n[windows]\nlocation = \"app\"\nalias = \"app\"\n",
         )?;
         config.platform.add_to_path = false;
         let mut settings = crate::paths::set_platform_home(config)?;
@@ -1404,7 +1404,7 @@ mod coverage_tests {
     #[cfg(unix)]
     fn settings_for(root: &Path) -> Result<Settings, Box<dyn std::error::Error>> {
         let mut config = crate::config::parse_config(
-            "mode = \"proxy\"\n[app]\nentrypoint = \"pkg:main\"\n[python]\nversion = \"3.14.5\"\n[uv]\nversion = \"1.0\"\n[darwin]\nlocation = \"app\"\nalias = \"app\"\n[linux]\nlocation = \"app\"\nalias = \"app\"\n[windows]\nlocation = \"app\"\nalias = \"app\"\n",
+            "[app]\nmode = \"proxy\"\nentrypoint = \"pkg:main\"\n[python]\nversion = \"3.14.5\"\n[uv]\nversion = \"1.0\"\n[darwin]\nlocation = \"app\"\nalias = \"app\"\n[linux]\nlocation = \"app\"\nalias = \"app\"\n[windows]\nlocation = \"app\"\nalias = \"app\"\n",
         )?;
         config.platform.add_to_path = false;
         let mut settings = crate::paths::set_platform_home(config)?;

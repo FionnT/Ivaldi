@@ -53,7 +53,7 @@ def main() -> int:
             encoding="utf-8",
         )
         (project / "ivaldi.toml").write_text(
-            'mode = "executor"\n[app]\nentrypoint = "clean_demo:main"\ninclude = ["clean_demo/**/*"]\n'
+            '[app]\nmode = "executor"\nentrypoint = "clean_demo:main"\ninclude = ["clean_demo/**/*"]\n'
             '[uv]\nversion = "0.12.3"\n[python]\nversion = "3.14.5"\n'
             '[darwin]\nlocation = "com.example.ivaldi-clean-install"\nalias = "clean-demo"\nadd_to_path = false\nadmin = false\n'
             '[linux]\nlocation = "ivaldi-clean-install"\nalias = "clean-demo"\nadd_to_path = false\nadmin = false\n'

@@ -34,6 +34,7 @@ struct RawConfig {
 
 #[derive(Debug, Deserialize, Default)]
 struct RawApp {
+    mode: Option<String>,
     version: Option<String>,
     entrypoint: Option<String>,
     build: Option<RawAppBuild>,
@@ -158,7 +159,10 @@ pub fn load_config(config_file: &Path) -> Result<Config> {
 
 pub fn parse_config(content: &str) -> Result<Config> {
     let raw: RawConfig = toml::from_str(content).context("invalid ivaldi.toml")?;
-    let mode = Mode::parse(raw.mode.as_deref())?;
+    if raw.mode.is_some() {
+        bail!("mode must be set under [app] (app.mode)");
+    }
+    let mode = Mode::parse(raw.app.mode.as_deref())?;
     let entrypoint = raw
         .app
         .entrypoint
@@ -179,7 +183,7 @@ pub fn parse_config(content: &str) -> Result<Config> {
     });
 
     let uv = raw.uv;
-    let uv_version = uv.version.unwrap_or_else(|| "latest".to_string());
+    let uv_version = uv.version.unwrap_or_else(|| "0.14.0".to_string());
     let uv_repo = uv
         .repo
         .unwrap_or_else(|| "https://releases.astral.sh/github/uv/releases/download".to_string())
@@ -287,7 +291,7 @@ mod tests {
             .unwrap_or_default();
         let platform = current_platform_name().to_ascii_lowercase();
         format!(
-            "{mode_line}[app]\nentrypoint = {entrypoint:?}\n[python]\nversion = \"3.14.5\"\n[{platform}]\nlocation = \"example.app\"\nalias = \"example\"\n"
+            "[app]\n{mode_line}entrypoint = {entrypoint:?}\n[python]\nversion = \"3.14.5\"\n[{platform}]\nlocation = \"example.app\"\nalias = \"example\"\n"
         )
     }
 
@@ -365,7 +369,8 @@ mod more_tests {
             AdminMode::False,
         );
         assert!(parse_config(&base()).is_ok());
-        assert!(parse_config("mode = \"bad\"\n").is_err());
+        assert!(parse_config("[app]\nmode = \"bad\"\n").is_err());
+        assert!(parse_config(&base().replace("[app]", "mode = \"executor\"\n[app]")).is_err());
         assert!(
             parse_config(&base().replace("entrypoint = \"pkg:main\"", "entrypoint = \"\""))
                 .is_err()
