@@ -424,6 +424,9 @@ fn uv_environment(settings: &Settings) -> Vec<(String, String)> {
         ) {
             continue;
         }
+        if settings.config.security.is_hardened() && security::is_tls_env_var(&key) {
+            continue;
+        }
         env.push((key, value));
     }
     env.push((
@@ -825,6 +828,9 @@ pub fn install_project(settings: &Settings) -> Result<()> {
         .arg(&settings.dist)
         .arg("--directory")
         .arg(&settings.dist);
+    if settings.config.security.is_hardened() {
+        security::scrub_tls_env(&mut command);
+    }
     let status = command.status().context("could not run uv pip install")?;
     if !status.success() {
         bail!(
@@ -852,7 +858,12 @@ fn install_project_strict(settings: &Settings) -> Result<()> {
         .arg("pip")
         .arg("install")
         .arg("-r")
-        .arg(&requirements)
+        .arg(&requirements);
+    // User-configured flags go first so the security-critical flags below always win.
+    for flag in &settings.config.uv.install_args {
+        command.arg(flag);
+    }
+    command
         .arg("--require-hashes")
         .arg("--only-binary")
         .arg(":all:")
@@ -860,9 +871,6 @@ fn install_project_strict(settings: &Settings) -> Result<()> {
         .arg(absolute_path(&settings.python))
         .arg("--cache-dir")
         .arg(&settings.uv_cache);
-    for flag in &settings.config.uv.install_args {
-        command.arg(flag);
-    }
     if settings.config.app.include_wheels {
         command
             .arg("--no-index")
@@ -873,6 +881,7 @@ fn install_project_strict(settings: &Settings) -> Result<()> {
         .arg("--directory")
         .arg(&settings.dist)
         .current_dir(&settings.dist);
+    security::scrub_tls_env(&mut command);
     let status = command.status().context("could not run uv pip install")?;
     if !status.success() {
         bail!(
@@ -956,6 +965,9 @@ pub fn install_alias(settings: &Settings, executable: Option<&Path>) -> Result<O
             fs::remove_file(&destination).ok();
         }
         fs::rename(&temporary, &destination)?;
+    }
+    if settings.config.security.is_hardened() {
+        security::harden_file(&destination)?;
     }
     #[cfg(unix)]
     {
@@ -1803,6 +1815,56 @@ mod tests {
         assert!(recorded.contains("--no-index"), "{recorded}");
         assert!(recorded.contains("--find-links"), "{recorded}");
         assert!(recorded.contains("--directory"), "{recorded}");
+        fs::remove_dir_all(root).ok();
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn strict_project_install_orders_security_flags_last_and_scrubs_tls_env(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let root = temp_root("strict-order")?;
+        let mut settings = settings_for(&root)?;
+        settings.config.security = crate::config::Security::Strict;
+        settings.config.uv.install_args = vec!["--compile-bytecode".to_string()];
+        let dist = settings.dist.clone();
+        fs::create_dir_all(&dist)?;
+        fs::create_dir_all(&settings.bin)?;
+        fs::write(dist.join("demo-1.0-py3-none-any.whl"), b"wheel")?;
+        fs::write(dist.join(".ivaldi-wheel"), "demo-1.0-py3-none-any.whl")?;
+        fs::write(dist.join(REQUIREMENTS_FILE), "demo==1.0 --hash=sha256:00\n")?;
+        let args_file = root.join("uv-args.txt");
+        let env_file = root.join("uv-env.txt");
+        executable_script(
+            &settings.uv,
+            &format!(
+                "printf '%s\\n' \"$@\" > '{}'\nprintf '%s' \"${{UV_INSECURE_HOST:-missing}}\" > '{}'\nexit 0",
+                args_file.display(),
+                env_file.display()
+            ),
+        )?;
+
+        std::env::set_var("UV_INSECURE_HOST", "evil");
+        let result = install_project(&settings);
+        std::env::remove_var("UV_INSECURE_HOST");
+        result?;
+
+        let recorded = fs::read_to_string(&args_file)?;
+        let user_arg = recorded
+            .find("--compile-bytecode")
+            .ok_or("missing user arg")?;
+        let hashes = recorded
+            .find("--require-hashes")
+            .ok_or("missing hashes flag")?;
+        let binary = recorded
+            .find("--only-binary")
+            .ok_or("missing binary flag")?;
+        assert!(user_arg < hashes, "{recorded}");
+        assert!(user_arg < binary, "{recorded}");
+        assert_eq!(fs::read_to_string(&env_file)?, "missing");
+
+        settings.config.uv.install_args = vec!["--no-verify-hashes".to_string()];
+        assert!(install_project(&settings).is_err());
         fs::remove_dir_all(root).ok();
         Ok(())
     }

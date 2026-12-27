@@ -13,6 +13,8 @@ pub const SECURITY_MANIFEST: &str = ".ivaldi-security.json";
 pub const DIST_MANIFEST: &str = ".ivaldi-dist-manifest.json";
 pub const REQUIREMENTS_FILE: &str = ".ivaldi-requirements.txt";
 pub const ARTIFACTS_DIR: &str = ".ivaldi-artifacts";
+/// Added to the payload archive by assembly (native metadata), not part of the built dist.
+pub const METADATA_FILE: &str = ".ivaldi-metadata.json";
 
 const FORBIDDEN_ARG_PREFIXES: &[&str] = &[
     "--allow-insecure-host",
@@ -22,6 +24,20 @@ const FORBIDDEN_ARG_PREFIXES: &[&str] = &[
     "--trusted-host",
     "--no-check-certificate",
     "--disable-tls",
+    "--no-binary",
+];
+
+/// Environment variables that can disable TLS verification or override the trust store for uv/pip.
+pub const TLS_ENV_VARS: &[&str] = &[
+    "UV_INSECURE_HOST",
+    "UV_NATIVE_TLS",
+    "PIP_TRUSTED_HOST",
+    "PIP_CERT",
+    "PIP_CLIENT_CERT",
+    "SSL_CERT_FILE",
+    "SSL_CERT_DIR",
+    "REQUESTS_CA_BUNDLE",
+    "CURL_CA_BUNDLE",
 ];
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -132,12 +148,30 @@ pub fn artifact_path(dist: &Path, name: &str) -> Result<PathBuf> {
 
 pub fn is_forbidden_arg(arg: &str) -> bool {
     let normalized = arg.to_ascii_lowercase();
-    FORBIDDEN_ARG_PREFIXES.iter().any(|prefix| {
-        normalized == *prefix
-            || normalized
-                .strip_prefix(prefix)
-                .is_some_and(|rest| rest.starts_with('='))
-    })
+    FORBIDDEN_ARG_PREFIXES
+        .iter()
+        .any(|prefix| normalized.starts_with(prefix))
+}
+
+pub fn is_tls_env_var(key: &str) -> bool {
+    let upper = key.to_ascii_uppercase();
+    TLS_ENV_VARS.contains(&upper.as_str())
+}
+
+pub fn tls_env_keys() -> Vec<String> {
+    let mut keys: Vec<String> = std::env::vars_os()
+        .filter_map(|(key, _)| key.into_string().ok())
+        .filter(|key| is_tls_env_var(key))
+        .collect();
+    keys.sort();
+    keys
+}
+
+/// Remove caller environment variables that could weaken TLS verification from a uv/pip command.
+pub fn scrub_tls_env(command: &mut std::process::Command) {
+    for key in tls_env_keys() {
+        command.env_remove(key);
+    }
 }
 
 pub fn validate_security_args(security: Security, args: &[String], scope: &str) -> Result<()> {
@@ -251,13 +285,49 @@ pub fn download_verified(url: &str, destination: &Path, expected_sha256: &str) -
     Ok(())
 }
 
+/// Returns the `SHA256SUMS` URL for the python-build-standalone release containing `url`.
+///
+/// Current releases publish a single `SHA256SUMS` manifest per release instead of per-asset
+/// `.sha256` files.
 pub fn python_checksum_url(url: &str) -> String {
     let mapped = url.replacen(
         "https://releases.astral.sh/github/",
         "https://github.com/astral-sh/",
         1,
     );
-    format!("{mapped}.sha256")
+    match mapped.rfind('/') {
+        Some(index) => format!("{}/SHA256SUMS", &mapped[..index]),
+        None => mapped,
+    }
+}
+
+pub fn parse_checksum_sums(text: &str, filename: &str, source: &str) -> Result<String> {
+    for line in text.lines() {
+        let mut fields = line.split_whitespace();
+        let (Some(hash), Some(name)) = (fields.next(), fields.next()) else {
+            continue;
+        };
+        let name = name.trim_start_matches('*').trim_start_matches("./");
+        if name != filename {
+            continue;
+        }
+        if hash.len() != 64 || !hash.chars().all(|character| character.is_ascii_hexdigit()) {
+            bail!("The checksum published at {source} is malformed");
+        }
+        return Ok(hash.to_ascii_lowercase());
+    }
+    bail!("No checksum for {filename} found in {source}")
+}
+
+pub fn fetch_python_checksum(archive_url: &str) -> Result<String> {
+    let filename = python_archive_name(archive_url);
+    let source = python_checksum_url(archive_url);
+    let response = ureq::get(&source)
+        .call()
+        .map_err(|error| anyhow!("Could not fetch the checksum from {source}: {error}"))?;
+    let mut text = String::new();
+    response.into_reader().read_to_string(&mut text)?;
+    parse_checksum_sums(&text, &filename, &source)
 }
 
 pub fn python_archive_name(url: &str) -> String {
@@ -292,21 +362,105 @@ fn uv_arch_name() -> &'static str {
         "aarch64" => "aarch64",
         "x86_64" => "x86_64",
         "x86" => "x86",
-        "arm" => "armv7l",
+        "arm" => "armv7",
+        "powerpc64" => "powerpc64le",
         other => other,
     }
 }
 
-fn uv_libc_name() -> &'static str {
+fn uv_libc_matches(entry: &str) -> bool {
+    if cfg!(target_os = "linux") {
+        if crate::install::is_musl() {
+            entry == "musl"
+        } else if std::env::consts::ARCH == "arm" {
+            entry == "gnueabihf" || entry == "gnueabi"
+        } else {
+            entry == "gnu"
+        }
+    } else {
+        entry == "none"
+    }
+}
+
+fn uv_libc_description() -> &'static str {
     if cfg!(target_os = "linux") {
         if crate::install::is_musl() {
             "musl"
+        } else if std::env::consts::ARCH == "arm" {
+            "gnueabihf"
         } else {
             "gnu"
         }
     } else {
         "none"
     }
+}
+
+fn version_rank(entry: &serde_json::Value, version: &str) -> u64 {
+    let parts = &entry["version_parts"];
+    let major = parts["major"].as_u64();
+    let minor = parts["minor"].as_u64();
+    let patch = parts["patch"].as_u64();
+    if let (Some(major), Some(minor), Some(patch)) = (major, minor, patch) {
+        return major * 1_000_000 + minor * 1_000 + patch;
+    }
+    let mut numbers = version
+        .split(['.', '-', '+'])
+        .map(|part| part.parse::<u64>().unwrap_or(0));
+    numbers.next().unwrap_or(0) * 1_000_000
+        + numbers.next().unwrap_or(0) * 1_000
+        + numbers.next().unwrap_or(0)
+}
+
+fn select_python_download(
+    entries: &[serde_json::Value],
+    requested: &str,
+    os: &str,
+    arch: &str,
+    libc_matches: &dyn Fn(&str) -> bool,
+) -> Option<PythonDownload> {
+    let mut best: Option<(u64, PythonDownload)> = None;
+    for entry in entries {
+        let Some(version) = entry["version"].as_str() else {
+            continue;
+        };
+        let exact = version == requested;
+        let prefix_match = version
+            .strip_prefix(requested)
+            .is_some_and(|rest| rest.starts_with('.'));
+        if !exact && !prefix_match {
+            continue;
+        }
+        if entry["os"].as_str() != Some(os) || entry["arch"].as_str() != Some(arch) {
+            continue;
+        }
+        if entry["implementation"].as_str() != Some("cpython")
+            || entry["variant"].as_str() != Some("default")
+        {
+            continue;
+        }
+        if !entry["libc"].as_str().is_some_and(libc_matches) {
+            continue;
+        }
+        let (Some(key), Some(url)) = (entry["key"].as_str(), entry["url"].as_str()) else {
+            continue;
+        };
+        if url.is_empty() {
+            continue;
+        }
+        let download = PythonDownload {
+            key: key.to_string(),
+            url: url.to_string(),
+        };
+        if exact {
+            return Some(download);
+        }
+        let rank = version_rank(entry, version);
+        if best.as_ref().is_none_or(|(best_rank, _)| rank > *best_rank) {
+            best = Some((rank, download));
+        }
+    }
+    best.map(|(_, download)| download)
 }
 
 pub fn resolve_python_download(uv: &Path, version: &str) -> Result<PythonDownload> {
@@ -334,32 +488,11 @@ pub fn resolve_python_download(uv: &Path, version: &str) -> Result<PythonDownloa
     let requested = version.trim().trim_start_matches('v');
     let os = uv_os_name();
     let arch = uv_arch_name();
-    let libc = uv_libc_name();
-    let mut found: Option<PythonDownload> = None;
-    for entry in entries {
-        let matches = entry["version"].as_str() == Some(requested)
-            && entry["os"].as_str() == Some(os)
-            && entry["arch"].as_str() == Some(arch)
-            && entry["libc"].as_str() == Some(libc)
-            && entry["implementation"].as_str() == Some("cpython")
-            && entry["variant"].as_str() == Some("default");
-        if !matches {
-            continue;
-        }
-        let (Some(key), Some(url)) = (entry["key"].as_str(), entry["url"].as_str()) else {
-            continue;
-        };
-        if url.is_empty() {
-            continue;
-        }
-        found = Some(PythonDownload {
-            key: key.to_string(),
-            url: url.to_string(),
-        });
-        break;
-    }
-    found.ok_or_else(|| {
-        anyhow!("could not resolve a pinned Python download for {requested} on {os}/{arch}/{libc}")
+    select_python_download(&entries, requested, os, arch, &uv_libc_matches).ok_or_else(|| {
+        anyhow!(
+            "could not resolve a pinned Python download for {requested} on {os}/{arch}/{}",
+            uv_libc_description()
+        )
     })
 }
 
@@ -449,13 +582,16 @@ fn relative_files(
         let file_type = entry.file_type()?;
         if file_type.is_dir() {
             relative_files(root, &path, files)?;
+        } else if file_type.is_symlink() {
+            // Payload extraction drops symlinks, so they are neither copied nor verifiable.
+            continue;
         } else {
             let relative = path
                 .strip_prefix(root)
                 .map_err(|_| anyhow!("could not relativize {}", path.display()))?
                 .to_string_lossy()
                 .replace('\\', "/");
-            if relative == DIST_MANIFEST {
+            if relative == DIST_MANIFEST || relative == METADATA_FILE {
                 continue;
             }
             files.insert(relative, sha256_file(&path)?);
@@ -534,9 +670,19 @@ mod tests {
         assert!(validate_security_args(Security::Strict, &args, "uv.install_args").is_err());
         let native = vec!["--native-tls".to_string()];
         assert!(validate_security_args(Security::Secure, &native, "uv.build_args").is_err());
+        for bypass in ["--no-verify-hashes", "--no-binary", "--no-binary=:all:"] {
+            let args = vec![bypass.to_string()];
+            assert!(
+                validate_security_args(Security::Strict, &args, "uv.install_args").is_err(),
+                "expected {bypass:?} to be rejected"
+            );
+        }
         let safe = vec!["--compile-bytecode".to_string(), "-q".to_string()];
         assert!(validate_security_args(Security::Strict, &safe, "uv.install_args").is_ok());
         warn_security_args(Security::Secure, &args, "uv.install_args");
+        assert!(is_tls_env_var("UV_INSECURE_HOST"));
+        assert!(is_tls_env_var("pip_trusted_host"));
+        assert!(!is_tls_env_var("PATH"));
         Ok(())
     }
 
@@ -550,15 +696,68 @@ mod tests {
         assert!(parse_checksum("nonsense", "test").is_err());
         let url = "https://releases.astral.sh/github/python-build-standalone/releases/download/20260602/cpython-3.14.5%2B20260602-aarch64-apple-darwin-install_only_stripped.tar.gz";
         assert_eq!(
-            python_checksum_url(url),
-            "https://github.com/astral-sh/python-build-standalone/releases/download/20260602/cpython-3.14.5%2B20260602-aarch64-apple-darwin-install_only_stripped.tar.gz.sha256"
+            python_checksum_url_for_test(url),
+            "https://github.com/astral-sh/python-build-standalone/releases/download/20260602/SHA256SUMS"
         );
         assert_eq!(
             python_archive_name(url),
             "cpython-3.14.5+20260602-aarch64-apple-darwin-install_only_stripped.tar.gz"
         );
+        let sums = format!(
+            "{checksum}  cpython-3.14.5+20260602-aarch64-apple-darwin-install_only_stripped.tar.gz\n{}  other.tar.gz\n",
+            "b".repeat(64)
+        );
+        assert_eq!(
+            parse_checksum_sums(
+                &sums,
+                "cpython-3.14.5+20260602-aarch64-apple-darwin-install_only_stripped.tar.gz",
+                "test"
+            )?,
+            checksum
+        );
+        assert!(parse_checksum_sums(&sums, "missing.tar.gz", "test").is_err());
+        assert!(parse_checksum_sums("nonsense", "file.tar.gz", "test").is_err());
         assert!(artifact_path(Path::new("/dist"), "../escape").is_err());
         assert!(artifact_path(Path::new("/dist"), "uv.tar.gz").is_ok());
+        Ok(())
+    }
+
+    fn python_checksum_url_for_test(url: &str) -> String {
+        python_checksum_url(url)
+    }
+
+    #[test]
+    fn selects_exact_or_latest_matching_python_download() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let entries = vec![
+            serde_json::json!({
+                "version": "3.14.5", "version_parts": {"major": 3, "minor": 14, "patch": 5},
+                "os": "linux", "arch": "armv7", "libc": "gnueabihf",
+                "implementation": "cpython", "variant": "default",
+                "key": "cpython-3.14.5-arm", "url": "https://example.test/3.14.5.tar.gz"
+            }),
+            serde_json::json!({
+                "version": "3.14.7", "version_parts": {"major": 3, "minor": 14, "patch": 7},
+                "os": "linux", "arch": "armv7", "libc": "gnueabihf",
+                "implementation": "cpython", "variant": "default",
+                "key": "cpython-3.14.7-arm", "url": "https://example.test/3.14.7.tar.gz"
+            }),
+            serde_json::json!({
+                "version": "3.13.1", "version_parts": {"major": 3, "minor": 13, "patch": 1},
+                "os": "linux", "arch": "armv7", "libc": "gnueabihf",
+                "implementation": "cpython", "variant": "default",
+                "key": "cpython-3.13.1-arm", "url": "https://example.test/3.13.1.tar.gz"
+            }),
+        ];
+        let arm = |libc: &str| libc == "gnueabihf" || libc == "gnueabi";
+        let exact = select_python_download(&entries, "3.14.5", "linux", "armv7", &arm)
+            .ok_or("missing exact match")?;
+        assert_eq!(exact.key, "cpython-3.14.5-arm");
+        let partial = select_python_download(&entries, "3.14", "linux", "armv7", &arm)
+            .ok_or("missing partial match")?;
+        assert_eq!(partial.key, "cpython-3.14.7-arm");
+        assert!(select_python_download(&entries, "3.15", "linux", "armv7", &arm).is_none());
+        assert!(select_python_download(&entries, "3.14", "linux", "armv7", &|_| false).is_none());
         Ok(())
     }
 
@@ -569,9 +768,18 @@ mod tests {
         fs::create_dir_all(dist.join("sub"))?;
         fs::write(dist.join("a.txt"), b"alpha")?;
         fs::write(dist.join("sub/b.txt"), b"beta")?;
+        // Assembly injects this into the payload after the manifest is written; it must not be
+        // treated as an unexpected installed file.
+        fs::write(dist.join(METADATA_FILE), b"{}")?;
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink("a.txt", dist.join("link.txt"))?;
+        }
 
         let manifest = write_dist_manifest(&dist)?;
         assert_eq!(manifest.files.len(), 2);
+        assert!(!manifest.files.contains_key(METADATA_FILE));
+        assert!(!manifest.files.contains_key("link.txt"));
         verify_dist_manifest(&dist, &manifest)?;
 
         let installed = root.join("installed");
@@ -580,6 +788,7 @@ mod tests {
         fs::create_dir_all(installed.join("sub"))?;
         fs::copy(dist.join("sub/b.txt"), installed.join("sub/b.txt"))?;
         fs::copy(dist.join(DIST_MANIFEST), installed.join(DIST_MANIFEST))?;
+        fs::copy(dist.join(METADATA_FILE), installed.join(METADATA_FILE))?;
         verify_installed_dist(&installed, &dist)?;
 
         fs::write(installed.join("a.txt"), b"tampered")?;

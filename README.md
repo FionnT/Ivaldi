@@ -120,7 +120,8 @@ All default settings and flags are visible in [`crates/ivaldi-core/src/settings.
       - `proxy` (default)
       - `executor`
   security:
-    description: Security tier. `default` keeps current behavior. `secure` pins UV and Python artifact checksums at build time, rejects insecure TLS options, fails closed on checksum problems, and restricts install directory permissions. `strict` additionally embeds UV and Python artifacts in the payload (no install-time downloads for them), hash-pins and restricts dependency installs to wheels, verifies the installed payload on every run, and scrubs Python environment variables from the wrapped application.
+    description: Security tier. `default` keeps current behavior. `secure` pins UV and Python artifact checksums at build time, rejects insecure TLS options and environment overrides, fails closed on checksum problems, and restricts install directory permissions. `strict` additionally embeds the UV and Python artifacts in the payload (no install-time downloads for those artifacts), hash-pins dependency installs and restricts them to wheels (dependency downloads may still use the network unless `app.build.include_wheels` embeds them), verifies the installed payload on every run, and scrubs Python environment variables from the wrapped application.
+    note: For `secure` and `strict`, a partial `python.version` (for example `3.14`) resolves to the latest matching patch release at build time, and the exact resolved artifact is pinned. `python.install_args` are not applied because the pinned Python archive is installed directly.
     type: str
     values:
       - `default` (default)

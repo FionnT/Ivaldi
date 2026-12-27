@@ -513,8 +513,7 @@ fn prepare_security(
             )
         })?;
     let download = security::resolve_python_download(uv, python_version)?;
-    let python_sha256 =
-        security::fetch_sha256_sidecar(&security::python_checksum_url(&download.url))?;
+    let python_sha256 = security::fetch_python_checksum(&download.url)?;
 
     write_security_pins(
         security,
@@ -792,6 +791,8 @@ fn application_command_for(
     } else if !installed {
         install_with_ownership(&mut settings, &bundled, executable)?;
     }
+    // Runtime settings point at the installed copy; verify it against the bundled payload.
+    settings.dist = settings.app.join("dist");
     verify_strict_install(&settings, &bundled)?;
     if admin.needs("run") && !is_admin() {
         return Ok(run_elevated());
@@ -1073,6 +1074,43 @@ mod command_tests {
         fs::remove_dir_all(root).ok();
         Ok(())
     }
+
+    #[cfg(unix)]
+    #[test]
+    fn application_command_strict_detects_installed_tampering(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let root = temp_root("strict-tamper")?;
+        let location = root.join("location");
+        let home = root.join("home");
+        fs::create_dir_all(location.join("dist"))?;
+        fs::write(
+            location.join("dist/ivaldi.toml"),
+            "[app]\nmode = \"proxy\"\nsecurity = \"strict\"\nentrypoint = \"pkg:main\"\n[python]\nversion = \"3.14.5\"\n[uv]\nversion = \"0.12.3\"\n[darwin]\nlocation = \"cmd-strict\"\nalias = \"cmd\"\nadd_to_path = false\n[linux]\nlocation = \"cmd-strict\"\nalias = \"cmd\"\nadd_to_path = false\n[windows]\nlocation = \"cmd-strict\"\nalias = \"cmd\"\nadd_to_path = false\n",
+        )?;
+        fs::write(location.join("dist/.ivaldi-wheel"), "app.whl")?;
+        fs::write(location.join("dist/app.whl"), b"wheel")?;
+        security::write_dist_manifest(&location.join("dist"))?;
+
+        let settings = runtime_settings_for(&location, &home, "Darwin")?;
+        fs::create_dir_all(settings.app.join("dist"))?;
+        fs::create_dir_all(settings.venv.join("bin"))?;
+        fs::create_dir_all(settings.bin)?;
+        crate::paths::copy_dir_recursive(&location.join("dist"), &settings.app.join("dist"))?;
+        fs::write(settings.app.join(".ivaldi-installed"), "app.whl")?;
+        let uv = settings.uv.clone();
+        fs::write(&uv, "#!/bin/sh\nexit 7\n")?;
+        fs::set_permissions(&uv, fs::Permissions::from_mode(0o755))?;
+        fs::write(&settings.python, "")?;
+
+        assert_eq!(
+            application_command_for(&location, &[], None, &home, "Darwin")?,
+            7
+        );
+        fs::write(settings.app.join("dist/app.whl"), b"tampered")?;
+        assert!(application_command_for(&location, &[], None, &home, "Darwin").is_err());
+        fs::remove_dir_all(root).ok();
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -1295,7 +1333,28 @@ mod security_build_tests {
         Ok(root)
     }
 
-    /// Serves `body` for archive requests and its sha256 for `*.sha256` requests.
+    fn test_uv_arch() -> &'static str {
+        match std::env::consts::ARCH {
+            "arm" => "armv7",
+            "powerpc64" => "powerpc64le",
+            other => other,
+        }
+    }
+
+    fn test_uv_libcs() -> Vec<&'static str> {
+        if cfg!(target_os = "linux") {
+            if cfg!(target_arch = "arm") {
+                vec!["gnueabihf", "gnueabi"]
+            } else {
+                vec!["gnu", "musl"]
+            }
+        } else {
+            vec!["none"]
+        }
+    }
+
+    /// Serves `body` for archive requests, `SHA256SUMS` for Python checksum lookups, and the
+    /// digest for UV `*.sha256` requests.
     fn serve_artifacts(
         body: Vec<u8>,
         requests: usize,
@@ -1311,11 +1370,10 @@ mod security_build_tests {
                 let mut buffer = [0u8; 8192];
                 let _ = stream.read(&mut buffer);
                 let request = String::from_utf8_lossy(&buffer);
-                let is_sidecar = request
-                    .lines()
-                    .next()
-                    .is_some_and(|line| line.contains(".sha256"));
-                let payload = if is_sidecar {
+                let first_line = request.lines().next().unwrap_or_default();
+                let payload = if first_line.contains("SHA256SUMS") {
+                    format!("{digest}  python.tar.gz\n").into_bytes()
+                } else if first_line.contains(".sha256") {
                     digest.clone().into_bytes()
                 } else {
                     body.clone()
@@ -1517,7 +1575,7 @@ mod security_build_tests {
         archive.write_all(b"x")?;
         archive.finish()?;
 
-        // Only the two checksum sidecars are fetched for secure.
+        // Only the UV checksum sidecar and Python SHA256SUMS are fetched for secure.
         let base = serve_artifacts(b"ARTIFACT".to_vec(), 2)?;
 
         let os = if cfg!(target_os = "macos") {
@@ -1527,18 +1585,14 @@ mod security_build_tests {
         } else {
             "linux"
         };
-        let libcs: &[&str] = if cfg!(target_os = "linux") {
-            &["gnu", "musl"]
-        } else {
-            &["none"]
-        };
+        let libcs = test_uv_libcs();
         let entries: Vec<serde_json::Value> = libcs
             .iter()
             .map(|libc| {
                 serde_json::json!({
                     "version": "3.14.5",
                     "os": os,
-                    "arch": std::env::consts::ARCH,
+                    "arch": test_uv_arch(),
                     "libc": libc,
                     "implementation": "cpython",
                     "variant": "default",
@@ -1613,18 +1667,14 @@ mod security_build_tests {
         } else {
             "linux"
         };
-        let libcs: &[&str] = if cfg!(target_os = "linux") {
-            &["gnu", "musl"]
-        } else {
-            &["none"]
-        };
+        let libcs = test_uv_libcs();
         let entries: Vec<serde_json::Value> = libcs
             .iter()
             .map(|libc| {
                 serde_json::json!({
                     "version": "3.14.5",
                     "os": os,
-                    "arch": std::env::consts::ARCH,
+                    "arch": test_uv_arch(),
                     "libc": libc,
                     "implementation": "cpython",
                     "variant": "default",
