@@ -441,14 +441,31 @@ fn write_strict_requirements(
         .arg(security::REQUIREMENTS_FILE)
         .arg("--no-config")
         .current_dir(dist);
-    let status = command
-        .status()
+    let output = command
+        .output()
         .with_context(|| format!("could not run {}", uv.display()))?;
     let _ = fs::remove_file(&input);
-    if !status.success() {
+    if !output.status.success() {
+        if !output.stdout.is_empty() {
+            print!("{}", String::from_utf8_lossy(&output.stdout));
+        }
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        if !stderr.is_empty() {
+            eprint!("{stderr}");
+        }
+        let lower = stderr.to_ascii_lowercase();
+        let wheel_only_failure = lower.contains("no usable wheels")
+            || lower.contains("building from source is disabled")
+            || lower.contains("wheels are required")
+            || lower.contains("no wheels");
+        if wheel_only_failure {
+            bail!(
+                "app.security = \"strict\" requires every dependency to provide a wheel, but uv pip compile failed because at least one dependency has no usable wheel.\nHint: set `[app.build] include_wheels = true` in ivaldi.toml so Ivaldi prebuilds and embeds dependency wheels at build time, or lower `app.security` to \"secure\" or \"default\"."
+            );
+        }
         bail!(
             "app.security = strict requires wheel-only dependencies: uv pip compile failed - exited with code {:?}",
-            status.code().unwrap_or(1)
+            output.status.code().unwrap_or(1)
         );
     }
     Ok(())
@@ -1607,7 +1624,25 @@ mod security_build_tests {
         let failing = root.join("uv-fail");
         fs::write(&failing, "#!/bin/sh\nexit 3\n")?;
         fs::set_permissions(&failing, fs::Permissions::from_mode(0o755))?;
-        assert!(write_strict_requirements(&failing, &dist, "demo.whl", &[], false, None).is_err());
+        let generic = write_strict_requirements(&failing, &dist, "demo.whl", &[], false, None)
+            .err()
+            .ok_or("expected compile failure")?
+            .to_string();
+        assert!(generic.contains("wheel-only dependencies"), "{generic}");
+        assert!(!dist.join(".ivaldi-requirements.in").exists());
+
+        let no_wheels = root.join("uv-no-wheels");
+        fs::write(
+            &no_wheels,
+            "#!/bin/sh\necho 'error: proxy-tools has no usable wheels and only proxy-tools is available' >&2\nexit 1\n",
+        )?;
+        fs::set_permissions(&no_wheels, fs::Permissions::from_mode(0o755))?;
+        let error = write_strict_requirements(&no_wheels, &dist, "demo.whl", &[], false, None)
+            .err()
+            .ok_or("expected wheel-only failure")?
+            .to_string();
+        assert!(error.contains("include_wheels = true"), "{error}");
+        assert!(error.contains("app.security"), "{error}");
         assert!(!dist.join(".ivaldi-requirements.in").exists());
         fs::remove_dir_all(root).ok();
         Ok(())
