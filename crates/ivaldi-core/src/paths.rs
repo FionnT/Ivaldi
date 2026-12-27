@@ -6,6 +6,7 @@ use crate::config::Config;
 #[derive(Debug, Clone)]
 pub struct Settings {
     pub config: Config,
+    pub home: PathBuf,
     pub location: PathBuf,
     pub app: PathBuf,
     pub exec: PathBuf,
@@ -104,6 +105,7 @@ pub(crate) fn set_platform_home_for(
     };
     Ok(Settings {
         config,
+        home: home.clone(),
         location: PathBuf::new(),
         app,
         exec,

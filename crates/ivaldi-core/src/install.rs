@@ -601,19 +601,18 @@ pub fn install_alias(settings: &Settings, executable: Option<&Path>) -> Result<O
     }
     #[cfg(unix)]
     {
-        install_shell_alias(alias.as_str(), &destination)?;
-        install_shell_path(&settings.exec)?;
-        let (config, _) = shell_config();
+        install_shell_alias(alias.as_str(), &destination, &settings.home)?;
+        install_shell_path(&settings.exec, &settings.home)?;
+        let (config, _) = shell_config_in(&settings.home);
         crate::admin::claim_root_owned(&[&settings.exec, &destination, &config]);
     }
     Ok(Some(destination))
 }
 
 #[cfg(unix)]
-fn shell_config() -> (PathBuf, &'static str) {
-    let home = crate::paths::home_dir();
+fn shell_config_in(home: &Path) -> (PathBuf, &'static str) {
     let shell = std::env::var("SHELL").unwrap_or_default();
-    shell_config_for(&home, &shell, cfg!(target_os = "macos"))
+    shell_config_for(home, &shell, cfg!(target_os = "macos"))
 }
 
 #[cfg(unix)]
@@ -643,14 +642,45 @@ fn shell_quote(value: &str) -> String {
 }
 
 #[cfg(unix)]
+fn resolve_config_path(config: &Path) -> PathBuf {
+    config
+        .canonicalize()
+        .unwrap_or_else(|_| config.to_path_buf())
+}
+
+#[cfg(unix)]
+fn write_config_atomic(config: &Path, content: &str) -> Result<()> {
+    let parent = config.parent().unwrap_or_else(|| Path::new("."));
+    fs::create_dir_all(parent)?;
+    let name = config
+        .file_name()
+        .and_then(|value| value.to_str())
+        .unwrap_or("config");
+    let temporary = parent.join(format!(".{name}.ivaldi-{}", std::process::id()));
+    fs::write(&temporary, content)?;
+    if let Ok(metadata) = fs::metadata(config) {
+        if let Err(error) = fs::set_permissions(&temporary, metadata.permissions()) {
+            let _ = fs::remove_file(&temporary);
+            return Err(error.into());
+        }
+    }
+    if let Err(error) = fs::rename(&temporary, config) {
+        let _ = fs::remove_file(&temporary);
+        return Err(error.into());
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
 fn upsert_managed_block(
     config: &Path,
     start_marker: &str,
     end_marker: &str,
     block: &str,
 ) -> Result<()> {
+    let config = resolve_config_path(config);
     let mut content = if config.is_file() {
-        fs::read_to_string(config)?
+        fs::read_to_string(&config)?
     } else {
         String::new()
     };
@@ -673,16 +703,12 @@ fn upsert_managed_block(
         }
         content.push_str(block);
     }
-    if let Some(parent) = config.parent() {
-        fs::create_dir_all(parent)?;
-    }
-    fs::write(config, content)?;
-    Ok(())
+    write_config_atomic(&config, &content)
 }
 
 #[cfg(unix)]
-fn install_shell_alias(alias: &str, source: &Path) -> Result<()> {
-    let (config, syntax) = shell_config();
+fn install_shell_alias(alias: &str, source: &Path, home: &Path) -> Result<()> {
+    let (config, syntax) = shell_config_in(home);
     let quoted = shell_quote(&source.to_string_lossy());
     let command = if syntax == "fish" {
         format!("alias {alias} {quoted}")
@@ -700,8 +726,8 @@ fn install_shell_alias(alias: &str, source: &Path) -> Result<()> {
 }
 
 #[cfg(unix)]
-fn install_shell_path(directory: &Path) -> Result<()> {
-    let (config, syntax) = shell_config();
+fn install_shell_path(directory: &Path, home: &Path) -> Result<()> {
+    let (config, syntax) = shell_config_in(home);
     let quoted = shell_quote(&directory.to_string_lossy());
     let command = if syntax == "fish" {
         format!("contains -- {quoted} $PATH; or set -gx PATH $PATH {quoted}")
@@ -730,7 +756,7 @@ pub fn uninstall(settings: &Settings) -> Result<()> {
             let destination = settings.exec.join(name);
             remove_command(&destination)?;
             if !cfg!(target_os = "windows") {
-                remove_shell_alias(alias)?;
+                remove_shell_alias_in(&settings.home, alias)?;
             }
         }
     }
@@ -751,11 +777,6 @@ fn remove_command(destination: &Path) -> Result<()> {
 }
 
 #[cfg(unix)]
-fn remove_shell_alias(alias: &str) -> Result<()> {
-    remove_shell_alias_in(&crate::paths::home_dir(), alias)
-}
-
-#[cfg(unix)]
 fn remove_shell_alias_in(home: &Path, alias: &str) -> Result<()> {
     let configs = [
         home.join(".zshrc"),
@@ -770,6 +791,7 @@ fn remove_shell_alias_in(home: &Path, alias: &str) -> Result<()> {
         if !config.is_file() {
             continue;
         }
+        let config = resolve_config_path(&config);
         let mut content = fs::read_to_string(&config)?;
         let original = content.clone();
         while let Some(start) = content.find(&start_marker) {
@@ -783,14 +805,14 @@ fn remove_shell_alias_in(home: &Path, alias: &str) -> Result<()> {
             content.replace_range(start..end, "");
         }
         if content != original {
-            fs::write(&config, content)?;
+            write_config_atomic(&config, &content)?;
         }
     }
     Ok(())
 }
 
 #[cfg(not(unix))]
-fn remove_shell_alias(_alias: &str) -> Result<()> {
+fn remove_shell_alias_in(_home: &Path, _alias: &str) -> Result<()> {
     Ok(())
 }
 
@@ -822,6 +844,7 @@ mod tests {
         settings.uvx = settings.bin.join("uvx");
         settings.python = settings.venv.join("bin/python");
         settings.dist = root.join("dist");
+        settings.home = root.join("home");
         Ok(settings)
     }
 
@@ -1117,14 +1140,26 @@ mod tests {
             home.join(".profile")
         );
         let config = home.join(".zshrc");
+        fs::create_dir_all(&home)?;
+        fs::write(&config, "export KEEP=true\n")?;
         upsert_managed_block(&config, "# start", "# end", "# start\nfirst\n# end\n")?;
         upsert_managed_block(&config, "# start", "# end", "# start\nsecond\n# end\n")?;
         let text = fs::read_to_string(&config)?;
+        assert!(text.contains("export KEEP=true"));
         assert!(text.contains("second"));
         assert!(!text.contains("first"));
-        install_shell_alias("app", &root.join("launcher"))?;
-        install_shell_path(&root.join("bin"))?;
+        install_shell_alias("app", &root.join("launcher"), &home)?;
+        install_shell_path(&root.join("bin"), &home)?;
+        let text = fs::read_to_string(&config)?;
+        assert!(text.contains("export KEEP=true"));
+        assert!(text.contains("alias app="));
         remove_shell_alias_in(&home, "app")?;
+        let text = fs::read_to_string(&config)?;
+        assert!(text.contains("export KEEP=true"));
+        assert!(!text.contains("alias app="));
+        assert!(fs::read_dir(&home)?
+            .flatten()
+            .all(|entry| !entry.file_name().to_string_lossy().contains(".ivaldi-")));
 
         let executable = root.join("launcher");
         fs::write(&executable, b"launcher")?;
@@ -1136,6 +1171,9 @@ mod tests {
         let installed =
             install_alias(&alias_settings, Some(&executable))?.ok_or("missing alias")?;
         assert!(installed.is_file());
+        let text = fs::read_to_string(&config)?;
+        assert!(text.contains("export KEEP=true"));
+        assert!(text.contains("alias app="));
         let app = alias_settings.app.clone();
         fs::create_dir_all(app.join("sub"))?;
         fs::write(app.join("file"), "x")?;
@@ -1144,6 +1182,30 @@ mod tests {
         assert!(!app.exists());
         remove_command(&installed)?;
         assert!(!installed.exists());
+        fs::remove_dir_all(root).ok();
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn preserves_symlinked_shell_configs() -> Result<(), Box<dyn std::error::Error>> {
+        let root = temp_root("symlink")?;
+        let home = root.join("home");
+        fs::create_dir_all(&home)?;
+        let target = root.join("dotfiles-zshrc");
+        fs::write(&target, "export KEEP=true\n")?;
+        let link = home.join(".zshrc");
+        std::os::unix::fs::symlink(&target, &link)?;
+        install_shell_alias("app", &root.join("launcher"), &home)?;
+        assert!(fs::symlink_metadata(&link)?.file_type().is_symlink());
+        let text = fs::read_to_string(&target)?;
+        assert!(text.contains("export KEEP=true"));
+        assert!(text.contains("alias app="));
+        remove_shell_alias_in(&home, "app")?;
+        assert!(fs::symlink_metadata(&link)?.file_type().is_symlink());
+        let text = fs::read_to_string(&target)?;
+        assert!(text.contains("export KEEP=true"));
+        assert!(!text.contains("alias app="));
         fs::remove_dir_all(root).ok();
         Ok(())
     }
@@ -1178,6 +1240,7 @@ mod more_tests {
         settings.uvx = settings.bin.join("uvx");
         settings.python = settings.venv.join("bin/python");
         settings.dist = root.join("dist");
+        settings.home = root.join("home");
         Ok(settings)
     }
 
@@ -1355,6 +1418,7 @@ mod coverage_tests {
         settings.uvx = settings.bin.join("uvx");
         settings.python = settings.venv.join("bin/python");
         settings.dist = root.join("dist");
+        settings.home = root.join("home");
         Ok(settings)
     }
 
@@ -1522,7 +1586,6 @@ mod coverage_tests {
         remove_shell_alias_in(&home, "app")?;
         fs::write(&zshrc, "# >>> ivaldi alias: app >>>\nalias app=x")?;
         upsert_managed_block(&zshrc, "# start", "# end", "# start\nbody\n# end\n")?;
-        let _ = remove_shell_alias("app");
         let dir = root.join("dir");
         fs::create_dir_all(&dir)?;
         assert!(remove_command(&dir).is_err());
