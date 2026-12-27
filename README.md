@@ -41,6 +41,7 @@ Add `ivaldi.toml` to the project being wrapped:
 ```toml
 [app]
 mode = "proxy" # or "executor"
+security = "default" # or "secure" or "strict"
 entrypoint = "my_package.cli:main"
 include = ["my_package/**/*", "README.md"]
 
@@ -105,6 +106,32 @@ The formal configuration definition is available in [`ivaldi.schema.json`](https
 --- 
 
 
+
+## Security modes
+
+`app.security` selects one of three tiers. Each tier is a superset of the one before it: `secure` adds hardening to `default`, and `strict` adds hardening to `secure`. `default` preserves existing behavior.
+
+| Area | `default` | `secure` | `strict` |
+| --- | --- | --- | --- |
+| **Intent** | Existing behavior, unchanged | Harden the supply chain and install surface | Assume a hostile network and install target; fail closed |
+| **UV and Python artifact checksums** | Verified against a `.sha256` sidecar fetched at install time from the same server as the download (a missing sidecar is not an error) | SHA-256 of the exact UV and Python distributions is resolved at `ivaldi build` time and pinned in the payload's `.ivaldi-security.json`; a missing or malformed checksum fails the build | Same build-time pins as `secure` |
+| **UV and Python installation** | Downloaded at first run by Ivaldi (UV) or `uv python install` (Python) | Downloaded at first run and verified against the build-time pins; missing or mismatched pins fail closed | Exact pinned archives are embedded in the payload; no network download for UV or Python at install time; embedded hashes are verified before extraction |
+| **Dependency installation** | `uv pip install` with the configured arguments and index | Same as `default` (not hash-pinned) | Build generates `.ivaldi-requirements.txt` with `uv pip compile --generate-hashes`; install runs with `--require-hashes`, so every wheel or sdist is verified against its pinned hash before install/build. Network downloads are allowed unless `app.build.include_wheels = true` embeds wheels. `--no-verify-hashes` is rejected |
+| **Dependencies without wheels** | Built from sdist at install time | Built from sdist at install time | Sdist is hash-verified and then built at install time; `app.build.include_wheels = true` can prebuild and embed wheels instead |
+| **Insecure TLS options** | Passed through as configured | Build warns and install rejects `--native-tls`, `--allow-insecure-host`, `--no-verify*`, `--insecure`, `--trusted-host`, `--no-check-certificate`, and `--disable-tls` in `uv`/`python` install args and build args | Same as `secure` |
+| **TLS environment overrides** | Inherited | Scrubbed from uv/pip installs: `UV_INSECURE_HOST`, `UV_NATIVE_TLS`, `PIP_TRUSTED_HOST`, `PIP_CERT`, `PIP_CLIENT_CERT`, `SSL_CERT_FILE`, `SSL_CERT_DIR`, `REQUESTS_CA_BUNDLE`, `CURL_CA_BUNDLE` | Same as `secure` |
+| **Install directory permissions** | OS umask | Data/install directories are `0700` on Unix; launcher copies are not group/world-writable | Same as `secure` |
+| **Payload and installed-data integrity** | Payload checksum verified on every run; cached extraction reused | Same as `default` | Build writes a dist integrity manifest whose hash is stored in the launcher footer. Cached extractions are verified against it and re-extracted on mismatch; the installed `dist` is verified on every run (embedded archives are skipped at runtime and verified individually at install time). Payload checksum is verified on every run |
+| **Wrapped-app environment** | Inherited | Inherited | All `PYTHON*` environment variables (`PYTHONPATH`, `PYTHONHOME`, `PYTHONSTARTUP`, `PYTHONUSERBASE`, `PYTHONINSPECT`, `PYTHONEXECUTABLE`, `PYTHONNOUSERSITE`, `PYTHONSAFEPATH`, `PYTHONWARNINGS`, etc.) are removed before spawning (proxy mode) or initialising/executing (executor mode) the application |
+| **Python version resolution** | Passed to `uv python install` as configured | A partial `python.version` (for example `3.14`) resolves to the latest matching patch release at build time; the exact resolved artifact is pinned | Same as `secure` |
+| **`python.install_args`** | Passed to `uv python install` | Not applied (the pinned Python archive is installed directly) | Not applied |
+| **Admin, PATH, and alias behavior** | Follows platform settings | Follows platform settings | Follows platform settings |
+
+Notes:
+
+- `uv.version` is honored for all build operations: Ivaldi uses a `uv` from `PATH` only when its version matches the configured `uv.version`; otherwise it uses (and downloads if needed) `.tools/<uv.version>/bin/uv`.
+- Under `strict`, hash-pinning an sdist verifies its bytes before the build step runs; it does not prevent the sdist's build backend from executing on the installing machine. Use `app.build.include_wheels = true` to prebuild wheels at build time instead.
+- On macOS, launchers are ad-hoc signed, so keychain trust is tied to the launcher binary's CDHash and macOS may prompt again after rebuilding.
 
 ## Configuration Flags
 
