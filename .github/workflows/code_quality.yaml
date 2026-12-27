@@ -3,12 +3,11 @@ name: Code Quality and Tests
 on:
   pull_request:
     branches: ["main"]
-  push:
-    branches: ["main"]
   workflow_dispatch:
 
 permissions:
   contents: read
+  pull-requests: write
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -32,21 +31,18 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/setup-toolchain
       - name: Rust Coverage
-        run: cargo llvm-cov --all-features --workspace --lcov --output-path lcov.info --fail-under-lines 95
-
-      - name: Test Rust
-        run: cargo test --release --workspace
+        run: cargo llvm-cov --release --all-features --workspace --lcov --output-path lcov.info --fail-under-lines 95
       - name: Python Coverage
         run: poetry run pytest --cov=ivaldi -vvv
-      - name: Test Python
-        run: poetry run pytest -q
       - name: Python Coverage comment
-        id: python-coverage_comment
+        id: coverage_comment
+        if: github.event_name == 'pull_request'
         uses: py-cov-action/python-coverage-comment-action@a05be3d2e8a6272d3ef5fb2840ab20368bb2eb71 # v4.3
         with:
           GITHUB_TOKEN: ${{ github.token }}
       - name: Rust Coverage Comment
         uses: zgosalvez/github-actions-report-lcov@v7
+        if: github.event_name == 'pull_request'
         with:
           coverage-files: lcov.info
           title-prefix: "Rust"
@@ -56,5 +52,6 @@ jobs:
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         if: steps.coverage_comment.outputs.COMMENT_FILE_WRITTEN == 'true'
         with:
-          name: ${{ env.COVERAGE_COMMENT }}
-          path: ${{ env.COVERAGE_COMMENT }}.txt
+          # Keep in sync with COMMENT_ARTIFACT_NAME / COMMENT_FILENAME defaults
+          name: python-coverage-comment-action
+          path: python-coverage-comment-action.txt

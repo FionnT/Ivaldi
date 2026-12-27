@@ -1,11 +1,5 @@
 name: Build Platform Wheel
 description: Build Platform Wheel
-inputs:
-  upload:
-    description: Upload resulting artifcation
-    default: "false"
-  os:
-    description: Current OS
 
 runs:
   using: composite
@@ -25,8 +19,3 @@ runs:
       if: runner.os == 'macOS'
       shell: bash
       run: poetry run python scripts/check_macos_keychain.py
-    - if: ${{ inputs.upload == 'true' }}
-      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-      with:
-        name: wheels-${{ inputs.os }}
-        path: dist/*.whl
