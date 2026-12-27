@@ -211,33 +211,29 @@ fn find_uv_in(
     path_env: Option<&std::ffi::OsStr>,
     tools_root: Option<&Path>,
 ) -> Result<PathBuf> {
+    let version = settings_json["uv"]["version"].as_str().unwrap_or("0.14.0");
+    let name = if cfg!(target_os = "windows") {
+        "uv.exe"
+    } else {
+        "uv"
+    };
     if let Some(path) = path_env {
-        let name = if cfg!(target_os = "windows") {
-            "uv.exe"
-        } else {
-            "uv"
-        };
         for directory in std::env::split_paths(&path) {
             let candidate = directory.join(name);
-            if candidate.is_file() {
+            if candidate.is_file() && uv_version_matches(&candidate, version) {
                 return Ok(candidate);
             }
         }
     }
-    let version = settings_json["uv"]["version"].as_str().unwrap_or("0.14.0");
     if let Some(root) = tools_root {
-        let directory = root.join(".tools").join(version).join("bin");
-        let name = if cfg!(target_os = "windows") {
-            "uv.exe"
-        } else {
-            "uv"
-        };
-        let candidate = directory.join(name);
+        let candidate = root.join(".tools").join(version).join("bin").join(name);
         if candidate.is_file() {
             return Ok(candidate);
         }
     }
-    bail!("Could not find uv on PATH; install uv or configure Ivaldi build tools")
+    bail!(
+        "Could not find uv {version} on PATH or in the local tool cache; install uv {version} or configure Ivaldi build tools"
+    )
 }
 
 fn validate_launcher(settings_json: &serde_json::Value, project: &Path) -> Result<()> {
@@ -345,13 +341,18 @@ fn security_tier(settings_json: &serde_json::Value) -> Result<Security> {
     Security::parse(settings_json["app"]["security"].as_str())
 }
 
-/// Derives the `major.minor` Python version used by `uv pip compile --python-version`.
-fn python_version_short(version: &str) -> Option<String> {
+/// Normalizes the configured Python version for `uv pip compile --python-version`.
+///
+/// Pass the full configured version (for example `3.15.3`) rather than `major.minor`, so
+/// dependency metadata such as `Requires-Python: >3.15,<3.16` resolves against the pinned
+/// interpreter version.
+fn python_version_for_compile(version: &str) -> Option<String> {
     let trimmed = version.trim().trim_start_matches('v');
-    let mut parts = trimmed.split('.');
-    let major = parts.next().filter(|part| !part.is_empty())?;
-    let minor = parts.next().filter(|part| !part.is_empty())?;
-    Some(format!("{major}.{minor}"))
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed.to_string())
+    }
 }
 
 /// Builds the relative requirement line written to the strict compile input file.
@@ -453,11 +454,57 @@ fn write_strict_requirements(
     Ok(())
 }
 
+fn uv_version_matches(uv: &Path, expected: &str) -> bool {
+    Command::new(uv)
+        .arg("--version")
+        .output()
+        .ok()
+        .filter(|output| output.status.success())
+        .and_then(|output| {
+            String::from_utf8_lossy(&output.stdout)
+                .split_whitespace()
+                .nth(1)
+                .map(str::to_string)
+        })
+        .is_some_and(|version| version.trim_start_matches('v') == expected.trim_start_matches('v'))
+}
+
+/// Returns the UV binary matching the configured `uv.version`.
+///
+/// Pinning Python downloads and compiling strict requirements needs the configured UV release's
+/// embedded Python metadata; an older ambient `uv` from `PATH` may not know the configured
+/// `python.version`.
+fn configured_uv(settings_json: &serde_json::Value, uv: &Path, location: &Path) -> Result<PathBuf> {
+    let version = settings_json["uv"]["version"].as_str().unwrap_or("0.14.0");
+    if uv_version_matches(uv, version) {
+        return Ok(uv.to_path_buf());
+    }
+    let name = if cfg!(target_os = "windows") {
+        "uv.exe"
+    } else {
+        "uv"
+    };
+    let cached = location.join(".tools").join(version).join("bin").join(name);
+    if cached.is_file() {
+        return Ok(cached);
+    }
+    let repo = settings_json["uv"]["repo"]
+        .as_str()
+        .unwrap_or("https://releases.astral.sh/github/uv/releases/download");
+    let install_args = setting_string_array(settings_json, "uv", "install_args");
+    let tools_app = location.join(".tools").join(version);
+    let bin = tools_app.join("bin");
+    let (uv_path, _) =
+        crate::install::install_uv_into(&tools_app, &bin, version, repo, &install_args)?;
+    Ok(uv_path)
+}
+
 /// Applies hardened (`secure`/`strict`) build-time behavior. Default is a no-op.
 fn prepare_security(
     settings_json: &serde_json::Value,
     security: Security,
     uv: &Path,
+    location: &Path,
     dist: &Path,
     wheel: &Path,
 ) -> Result<()> {
@@ -512,7 +559,8 @@ fn prepare_security(
                 security.as_str()
             )
         })?;
-    let download = security::resolve_python_download(uv, python_version)?;
+    let pin_uv = configured_uv(settings_json, uv, location)?;
+    let download = security::resolve_python_download(&pin_uv, python_version)?;
     let python_sha256 = security::fetch_python_checksum(&download.url)?;
 
     write_security_pins(
@@ -531,14 +579,14 @@ fn prepare_security(
         } else {
             Vec::new()
         };
-        let short = python_version_short(python_version);
+        let compile_version = python_version_for_compile(python_version);
         write_strict_requirements(
-            uv,
+            &pin_uv,
             dist,
             wheel_name,
             &extras,
             include_wheels,
-            short.as_deref(),
+            compile_version.as_deref(),
         )?;
         // The integrity manifest is written last, once every artifact is in place.
         security::write_dist_manifest(dist)?;
@@ -614,7 +662,7 @@ fn build_command_with(location: &Path, cwd: &Path, uv_override: Option<&Path>) -
     }
 
     let security = security_tier(&settings_json)?;
-    prepare_security(&settings_json, security, &uv, &dist, &wheel)?;
+    prepare_security(&settings_json, security, &uv, location, &dist, &wheel)?;
 
     let host = find_launcher_host(location)?;
     let platform = &settings_json["platform"];
@@ -1137,18 +1185,27 @@ mod extra_command_tests {
         fs::write(&uv, "")?;
         let settings = serde_json::json!({"uv": {"version": "1.0"}});
         assert_eq!(find_uv_in(&settings, None, Some(&root))?, uv);
-        let path = root.join("path");
-        fs::create_dir_all(&path)?;
-        let path_uv = path.join(if cfg!(target_os = "windows") {
-            "uv.exe"
-        } else {
-            "uv"
-        });
-        fs::write(&path_uv, "")?;
-        assert_eq!(
-            find_uv_in(&settings, Some(path.as_os_str()), None)?,
-            path_uv
-        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let path = root.join("path");
+            fs::create_dir_all(&path)?;
+            let path_uv = path.join("uv");
+            // A PATH uv with the wrong version is skipped in favour of the configured cache.
+            fs::write(&path_uv, "#!/bin/sh\necho \"uv 0.9.0\"\n")?;
+            fs::set_permissions(&path_uv, fs::Permissions::from_mode(0o755))?;
+            assert_eq!(
+                find_uv_in(&settings, Some(path.as_os_str()), Some(&root))?,
+                uv
+            );
+            // A PATH uv matching the configured version is used.
+            fs::write(&path_uv, "#!/bin/sh\necho \"uv 1.0\"\n")?;
+            fs::set_permissions(&path_uv, fs::Permissions::from_mode(0o755))?;
+            assert_eq!(
+                find_uv_in(&settings, Some(path.as_os_str()), None)?,
+                path_uv
+            );
+        }
         assert!(find_uv_in(&settings, None, None).is_err());
         let project = root.join("project");
         fs::create_dir_all(&project)?;
@@ -1414,10 +1471,16 @@ mod security_build_tests {
             strict_requirement_spec("demo.whl", &["server".to_string(), "reports".to_string()]),
             "./demo.whl[server,reports]"
         );
-        assert_eq!(python_version_short("3.14.5"), Some("3.14".to_string()));
-        assert_eq!(python_version_short("v3.14"), Some("3.14".to_string()));
-        assert_eq!(python_version_short("3"), None);
-        assert_eq!(python_version_short(""), None);
+        assert_eq!(
+            python_version_for_compile("3.14.5"),
+            Some("3.14.5".to_string())
+        );
+        assert_eq!(
+            python_version_for_compile("v3.14"),
+            Some("3.14".to_string())
+        );
+        assert_eq!(python_version_for_compile("3"), Some("3".to_string()));
+        assert_eq!(python_version_for_compile(""), None);
     }
 
     #[test]
@@ -1608,7 +1671,7 @@ mod security_build_tests {
         fs::write(
             &uv,
             format!(
-                "#!/bin/sh\ncase \"$1\" in\n  build)\n    while [ $# -gt 0 ]; do if [ \"$1\" = \"--out-dir\" ]; then out=\"$2\"; fi; shift; done\n    cp '{}' \"$out/demo-1.0.0-py3-none-any.whl\"\n    ;;\n  python)\n    cat '{}'\n    ;;\nesac\nexit 0\n",
+                "#!/bin/sh\ncase \"$1\" in\n  --version)\n    echo \"uv 0.12.3\"\n    ;;\n  build)\n    while [ $# -gt 0 ]; do if [ \"$1\" = \"--out-dir\" ]; then out=\"$2\"; fi; shift; done\n    cp '{}' \"$out/demo-1.0.0-py3-none-any.whl\"\n    ;;\n  python)\n    cat '{}'\n    ;;\nesac\nexit 0\n",
                 valid_wheel.display(),
                 python_file.display(),
             ),
@@ -1690,7 +1753,7 @@ mod security_build_tests {
         fs::write(
             &uv,
             format!(
-                "#!/bin/sh\ncase \"$1\" in\n  build)\n    while [ $# -gt 0 ]; do if [ \"$1\" = \"--out-dir\" ]; then out=\"$2\"; fi; shift; done\n    cp '{}' \"$out/demo-1.0.0-py3-none-any.whl\"\n    ;;\n  python)\n    cat '{}'\n    ;;\n  pip)\n    out=\"\"\n    while [ $# -gt 0 ]; do if [ \"$1\" = \"-o\" ]; then out=\"$2\"; fi; shift; done\n    printf 'demo==1.0.0 --hash=sha256:%s\\n' '{}' > \"$out\"\n    ;;\nesac\nexit 0\n",
+                "#!/bin/sh\ncase \"$1\" in\n  --version)\n    echo \"uv 0.12.3\"\n    ;;\n  build)\n    while [ $# -gt 0 ]; do if [ \"$1\" = \"--out-dir\" ]; then out=\"$2\"; fi; shift; done\n    cp '{}' \"$out/demo-1.0.0-py3-none-any.whl\"\n    ;;\n  python)\n    cat '{}'\n    ;;\n  pip)\n    out=\"\"\n    while [ $# -gt 0 ]; do if [ \"$1\" = \"-o\" ]; then out=\"$2\"; fi; shift; done\n    printf 'demo==1.0.0 --hash=sha256:%s\\n' '{}' > \"$out\"\n    ;;\nesac\nexit 0\n",
                 valid_wheel.display(),
                 python_file.display(),
                 sha

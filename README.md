@@ -26,7 +26,7 @@ The Python package is only a thin shim (`ivaldi/__init__.py` and `ivaldi/__main_
 
 Set `app.mode` to `proxy` (default) to spawn the managed Python interpreter, or `executor` to load the UV-managed shared `libpython` into the launcher process and execute the wrapped application in-process.
 
-If dependency wheels are requested, Ivaldi uses `uv` from `PATH` when available, or a versioned local tool cache under `.tools/<uv.version>/bin`.
+Ivaldi uses `uv` from `PATH` only when it matches the configured `uv.version`; otherwise it uses a versioned local tool cache under `.tools/<uv.version>/bin`, downloading that release if needed.
 
 On the launcher's first run, Ivaldi downloads UV and the configured Python, creates a dedicated virtual environment in the platform data directory, installs the embedded wheel, and runs the configured entrypoint. Subsequent runs skip installation and forward their arguments through UV to that managed Python environment.
 
@@ -144,7 +144,7 @@ All default settings and flags are visible in [`crates/ivaldi-core/src/settings.
 [uv,python]
   version:
     description: Which Python or UV version to use for your application.
-    `ivaldi build` uses `uv` from `PATH` or a local `.tools` cache; the generated launcher installs the configured managed Python at first run and the executor mode loads its shared libpython.
+    `ivaldi build` uses `uv` from `PATH` when its version matches the configured `uv.version`, otherwise a local `.tools` cache for that version; the generated launcher installs the configured managed Python at first run and the executor mode loads its shared libpython.
   install_args:
     description: Are passed through to the corresponding UV and Python commands.
     note: Overwrites defaults, does not merge them.
