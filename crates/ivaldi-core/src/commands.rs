@@ -658,10 +658,15 @@ fn build_command_with(location: &Path, cwd: &Path, uv_override: Option<&Path>) -
     let uvx_build_args = setting_string_array(&settings_json, "uvx", "build_args");
     if include_wheels {
         let requirement = wheel_requirement(&wheel, all_extras)?;
+        let python_version = settings_json["python"]["version"]
+            .as_str()
+            .filter(|value| !value.is_empty())
+            .ok_or_else(|| anyhow!("Missing required Ivaldi setting: python.version"))?;
         let command = dependency_wheel_command(
             &uv.to_string_lossy(),
             &uv_build_args,
             &uvx_build_args,
+            Some(python_version),
             &requirement,
             &dist.to_string_lossy(),
         );

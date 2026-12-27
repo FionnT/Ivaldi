@@ -54,12 +54,17 @@ pub fn dependency_wheel_command(
     uv: &str,
     uv_build_args: &[String],
     uvx_build_args: &[String],
+    python_version: Option<&str>,
     requirement: &str,
     dist: &str,
 ) -> Vec<String> {
     let mut command = vec![uv.to_string()];
     command.extend(uv_build_args.iter().cloned());
     command.extend(["tool".to_string(), "run".to_string()]);
+    if let Some(version) = python_version.filter(|value| !value.is_empty()) {
+        command.push("--python".to_string());
+        command.push(version.to_string());
+    }
     command.extend(uvx_build_args.iter().cloned());
     command.extend([
         "--from".to_string(),
@@ -245,14 +250,25 @@ mod tests {
             "uv",
             &["--native-tls".into()],
             &["--isolated".into()],
+            Some("3.15.3"),
             "req",
             "dist",
         );
         assert_eq!(command[0], "uv");
         assert_eq!(command[1], "--native-tls");
+        let python_flag = command
+            .iter()
+            .position(|arg| arg == "--python")
+            .ok_or("missing --python")?;
+        assert_eq!(
+            command.get(python_flag + 1).map(String::as_str),
+            Some("3.15.3")
+        );
         assert!(command.contains(&"--isolated".to_string()));
         assert!(command.contains(&"req".to_string()));
         assert_eq!(command.last().map(String::as_str), Some("dist"));
+        let without_python = dependency_wheel_command("uv", &[], &[], None, "req", "dist");
+        assert!(!without_python.contains(&"--python".to_string()));
         Ok(())
     }
 

@@ -177,14 +177,23 @@ fn executable_name(
 }
 
 #[pyfunction]
+#[pyo3(signature = (uv, uv_build_args, uvx_build_args, requirement, dist, python_version = None))]
 fn dependency_wheel_command(
     uv: &str,
     uv_build_args: Vec<String>,
     uvx_build_args: Vec<String>,
     requirement: &str,
     dist: &str,
+    python_version: Option<&str>,
 ) -> Vec<String> {
-    core_dependency_wheel_command(uv, &uv_build_args, &uvx_build_args, requirement, dist)
+    core_dependency_wheel_command(
+        uv,
+        &uv_build_args,
+        &uvx_build_args,
+        python_version,
+        requirement,
+        dist,
+    )
 }
 
 #[pyfunction]
