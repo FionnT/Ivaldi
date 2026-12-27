@@ -59,10 +59,7 @@ pub fn set_platform_home(config: Config) -> Result<Settings> {
     } else {
         "Unsupported"
     };
-    let mut settings =
-        set_platform_home_for(config, system, &home_dir(), &|key| std::env::var_os(key))?;
-    settings.shell = std::env::var("SHELL").unwrap_or_default();
-    Ok(settings)
+    set_platform_home_for(config, system, &home_dir(), &|key| std::env::var_os(key))
 }
 
 pub(crate) fn set_platform_home_for(
@@ -107,10 +104,13 @@ pub(crate) fn set_platform_home_for(
     } else {
         venv.join("bin").join("python")
     };
+    let shell = env("SHELL")
+        .and_then(|value| value.into_string().ok())
+        .unwrap_or_default();
     Ok(Settings {
         config,
         home: home.clone(),
-        shell: String::new(),
+        shell,
         location: PathBuf::new(),
         app,
         exec,
@@ -202,9 +202,11 @@ mod tests {
         let env = |key: &str| match key {
             "LOCALAPPDATA" => Some(std::ffi::OsString::from("/local")),
             "XDG_DATA_HOME" => Some(std::ffi::OsString::from("/data")),
+            "SHELL" => Some(std::ffi::OsString::from("/bin/zsh")),
             _ => None,
         };
         let darwin = set_platform_home_for(config()?, "Darwin", home, &env)?;
+        assert_eq!(darwin.shell, "/bin/zsh");
         assert_eq_suffix(&darwin.app, "Library/Application Support/example.app");
         assert_eq!(darwin.python, darwin.venv.join("bin/python"));
         let windows = set_platform_home_for(config()?, "Windows", home, &env)?;
@@ -214,6 +216,7 @@ mod tests {
         assert_path_eq(&linux.app, "/data/example.app");
         let no_env = |_: &str| None;
         let linux_default = set_platform_home_for(config()?, "Linux", home, &no_env)?;
+        assert!(linux_default.shell.is_empty());
         assert_eq_suffix(&linux_default.app, ".local/share/example.app");
         let windows_default = set_platform_home_for(config()?, "Windows", home, &no_env)?;
         assert_path_eq(
