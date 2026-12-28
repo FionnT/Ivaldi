@@ -501,6 +501,8 @@ pub fn resolve_python_download_for(
             "list",
             "--only-downloads",
             "--all-versions",
+            "--all-platforms",
+            "--all-arches",
             "--show-urls",
             "--output-format",
             "json",
@@ -1445,9 +1447,13 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
         let root = temp_root("resolve-target")?;
         let uv = root.join("uv");
+        let args_file = root.join("uv-args.txt");
         fs::write(
             &uv,
-            "#!/bin/sh\ncat <<'JSON'\n[{\"version\":\"3.14.5\",\"os\":\"linux\",\"arch\":\"aarch64\",\"libc\":\"gnu\",\"implementation\":\"cpython\",\"variant\":\"default\",\"key\":\"gnu-key\",\"url\":\"https://example.test/gnu.tar.gz\"},{\"version\":\"3.14.5\",\"os\":\"linux\",\"arch\":\"aarch64\",\"libc\":\"musl\",\"implementation\":\"cpython\",\"variant\":\"default\",\"key\":\"musl-key\",\"url\":\"https://example.test/musl.tar.gz\"},{\"version\":\"3.14.5\",\"os\":\"macos\",\"arch\":\"aarch64\",\"libc\":\"none\",\"implementation\":\"cpython\",\"variant\":\"default\",\"key\":\"mac-key\",\"url\":\"https://example.test/mac.tar.gz\"}]\nJSON\n",
+            format!(
+                "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{}'\ncat <<'JSON'\n[{{\"version\":\"3.14.5\",\"os\":\"linux\",\"arch\":\"aarch64\",\"libc\":\"gnu\",\"implementation\":\"cpython\",\"variant\":\"default\",\"key\":\"gnu-key\",\"url\":\"https://example.test/gnu.tar.gz\"}},{{\"version\":\"3.14.5\",\"os\":\"linux\",\"arch\":\"aarch64\",\"libc\":\"musl\",\"implementation\":\"cpython\",\"variant\":\"default\",\"key\":\"musl-key\",\"url\":\"https://example.test/musl.tar.gz\"}},{{\"version\":\"3.14.5\",\"os\":\"macos\",\"arch\":\"aarch64\",\"libc\":\"none\",\"implementation\":\"cpython\",\"variant\":\"default\",\"key\":\"mac-key\",\"url\":\"https://example.test/mac.tar.gz\"}}]\nJSON\n",
+                args_file.display()
+            ),
         )?;
         fs::set_permissions(&uv, fs::Permissions::from_mode(0o755))?;
         crate::settle_script();
@@ -1456,6 +1462,9 @@ mod tests {
         let selected = resolve_python_download_for(&uv, "3.14", gnu)?;
         assert_eq!(selected.key, "gnu-key");
         assert_eq!(selected.url, "https://example.test/gnu.tar.gz");
+        let args = fs::read_to_string(&args_file)?;
+        assert!(args.contains("--all-platforms"), "{args}");
+        assert!(args.contains("--all-arches"), "{args}");
 
         let musl = BuildTarget::parse("linux", "aarch64-unknown-linux-musl")?;
         let selected = resolve_python_download_for(&uv, "3.14", musl)?;

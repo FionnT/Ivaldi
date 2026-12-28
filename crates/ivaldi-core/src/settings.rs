@@ -297,6 +297,7 @@ pub struct PlatformSettings {
     pub targets: Vec<String>,
     pub add_to_path: bool,
     pub admin: serde_json::Value,
+    pub skip_broken: bool,
 }
 
 /// Reads a string array from `table[key]`, returning `default` when absent and erroring
@@ -418,6 +419,7 @@ pub fn parse_settings_json(config_path: &Path, system: &str) -> Result<String> {
             "targets",
             "add_to_path",
             "admin",
+            "skip-broken",
         ],
         "platform",
     )?;
@@ -507,6 +509,7 @@ pub fn parse_settings_json(config_path: &Path, system: &str) -> Result<String> {
     }
 
     let add_to_path = bool_value(platform, "add_to_path", true)?;
+    let skip_broken = bool_value(platform, "skip-broken", false)?;
     let admin = match platform.get("admin") {
         None => json!(false),
         Some(toml::Value::Boolean(value)) => json!(*value),
@@ -549,6 +552,7 @@ pub fn parse_settings_json(config_path: &Path, system: &str) -> Result<String> {
             targets,
             add_to_path,
             admin,
+            skip_broken,
         },
     };
 
@@ -729,6 +733,7 @@ mod parsing_tests {
         assert_eq!(value["app"]["install"]["compile_bytecode"], true);
         assert_eq!(value["launcher"]["company_name"], "Example");
         assert_eq!(value["platform"]["admin"], "install");
+        assert_eq!(value["platform"]["skip_broken"], false);
         assert_eq!(value["python"]["version"], "3.14.5");
         let default_targets: Vec<&str> = BuildTarget::for_os("darwin")
             .into_iter()
@@ -760,6 +765,11 @@ mod parsing_tests {
             empty_value["platform"]["targets"],
             serde_json::json!(default_targets)
         );
+        let skip_path = dir.join("skip-broken.toml");
+        let skip = config("").replace("[darwin]\n", "[darwin]\nskip-broken = true\n");
+        std::fs::write(&skip_path, skip)?;
+        let skip_value: Value = serde_json::from_str(&parse_settings_json(&skip_path, "darwin")?)?;
+        assert_eq!(skip_value["platform"]["skip_broken"], true);
 
         let destination = dir.join("generated.toml");
         write_ivaldi_config_json(
@@ -818,6 +828,7 @@ mod parsing_tests {
                 "[darwin]\ntargets = \"aarch64-apple-darwin\"\n",
             ),
             config("").replace("[darwin]\n", "[darwin]\ntargets = [\"not-a-target\"]\n"),
+            config("").replace("[darwin]\n", "[darwin]\nskip-broken = \"yes\"\n"),
         ] {
             std::fs::write(&path, content)?;
             assert!(parse_settings_json(&path, "darwin").is_err());

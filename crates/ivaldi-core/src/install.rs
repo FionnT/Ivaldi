@@ -8,6 +8,7 @@ use std::process::Command;
 
 use crate::paths::{ensure_install_directories, Settings};
 use crate::security::{self, SecurityManifest, REQUIREMENTS_FILE};
+use crate::status::{output_detail, Status};
 
 const UV_INSTALL_MARKER: &str = ".ivaldi-installed";
 const WHEEL_MANIFEST: &str = ".ivaldi-wheel";
@@ -47,6 +48,34 @@ pub fn install_with_ownership(
     result
 }
 
+/// Picks the friendliest available name for the app in user-facing output.
+fn install_display_name(settings: &Settings) -> String {
+    settings
+        .config
+        .platform
+        .alias
+        .clone()
+        .or_else(|| settings.config.platform.name.clone())
+        .unwrap_or_else(|| settings.config.platform.location.clone())
+}
+
+/// Runs a prepared command without showing its raw output; on failure, includes the captured
+/// output in the returned error so the cause is still visible.
+fn run_captured(command: &mut Command, context: &str, failure: &str) -> Result<()> {
+    let output = command
+        .output()
+        .map_err(|error| anyhow!("{context}: {error}"))?;
+    if output.status.success() {
+        return Ok(());
+    }
+    let code = output.status.code().unwrap_or(1);
+    let detail = output_detail(&output);
+    if detail.is_empty() {
+        bail!("{failure} failed - exited with code {code}");
+    }
+    bail!("{failure} failed - exited with code {code}\n{detail}");
+}
+
 /// Perform the full install sequence: create and harden directories, install UV, Python and the
 /// project, install the alias, mark the install, and run security verification for runtime tiers.
 pub fn install_all(
@@ -54,20 +83,73 @@ pub fn install_all(
     bundled_dist: &Path,
     executable: Option<&Path>,
 ) -> Result<()> {
-    (|| -> Result<()> {
+    let name = install_display_name(settings);
+    let alias_enabled = settings.config.platform.add_to_path && executable.is_some();
+    let mut status = Status::stderr(5 + usize::from(alias_enabled));
+    status.heading(&format!("Installing {name}"));
+    let result = (|| -> Result<()> {
+        status.step(
+            "Getting the installation ready",
+            Some("Setting up the folders this app needs to run."),
+        );
         ensure_install_directories(settings, bundled_dist, true)?;
         harden_install_directories(settings)?;
+
+        status.step(
+            "Installing the runtime helper",
+            Some("Fetching the small tool that manages Python for this app."),
+        );
         install_uv(settings)?;
+
+        let python_step = format!("Installing Python {}", settings.config.python.version);
+        status.step(
+            &python_step,
+            Some("Downloading a private copy of Python for this app."),
+        );
         install_python(settings)?;
+
+        let project_step = format!("Installing {name} and its dependencies");
+        status.step(
+            &project_step,
+            Some("Downloading and unpacking the packages this app needs. This can take a moment."),
+        );
         install_project(settings)?;
-        install_alias(settings, executable)?;
+
+        if alias_enabled {
+            let alias = settings
+                .config
+                .platform
+                .alias
+                .clone()
+                .unwrap_or_else(|| name.clone());
+            let alias_step = format!("Making `{alias}` available in your terminal");
+            let alias_detail =
+                format!("Adding a shortcut so you can type `{alias}` from anywhere.");
+            status.step(&alias_step, Some(&alias_detail));
+            install_alias(settings, executable)?;
+        }
+
+        status.step(
+            "Finishing up",
+            Some("Checking that everything is in place and ready to go."),
+        );
         mark_installed(settings)?;
         if settings.config.security.is_runtime() {
+            status.detail("Verifying that every file matches what was built...");
             security::verify_installed_dist(&settings.dist, bundled_dist)?;
             security::write_runtime_manifest(&settings.app)?;
         }
         Ok(())
-    })()
+    })();
+    if result.is_ok() {
+        status.success(&format!("Installation complete! {name} is ready to use."));
+        if alias_enabled {
+            if let Some(alias) = settings.config.platform.alias.as_deref() {
+                status.line(&format!("You can now run `{alias}` from your terminal."));
+            }
+        }
+    }
+    result
 }
 
 /// Restrict the install directories to the owner (0700 on unix) for hardened tiers.
@@ -515,15 +597,11 @@ pub fn install_python(settings: &mut Settings) -> Result<()> {
     }
     command.arg("--directory").arg(&settings.app);
     command.env_clear().envs(env.clone());
-    let status = command
-        .status()
-        .context("could not run uv python install")?;
-    if !status.success() {
-        bail!(
-            "Python install failed - exited with code {:?}",
-            status.code().unwrap_or(1)
-        );
-    }
+    run_captured(
+        &mut command,
+        "could not run uv python install",
+        "Python install",
+    )?;
 
     let output = Command::new(&settings.uv)
         .arg("python")
@@ -559,7 +637,8 @@ pub fn install_python(settings: &mut Settings) -> Result<()> {
     if settings.venv.exists() {
         fs::remove_dir_all(&settings.venv)?;
     }
-    let status = Command::new(&settings.uv)
+    let mut command = Command::new(&settings.uv);
+    command
         .arg("venv")
         .arg(
             settings
@@ -575,15 +654,12 @@ pub fn install_python(settings: &mut Settings) -> Result<()> {
         .arg("--cache-dir")
         .arg(&settings.uv_cache)
         .env_clear()
-        .envs(env)
-        .status()
-        .context("could not run uv venv")?;
-    if !status.success() {
-        bail!(
-            "Virtual environment creation failed - exited with code {:?}",
-            status.code().unwrap_or(1)
-        );
-    }
+        .envs(env);
+    run_captured(
+        &mut command,
+        "could not run uv venv",
+        "Virtual environment creation",
+    )?;
     Ok(())
 }
 
@@ -650,7 +726,8 @@ fn install_python_pinned(settings: &mut Settings) -> Result<()> {
         .into_iter()
         .filter(|(key, _)| key != "UV_MANAGED_PYTHON")
         .collect();
-    let status = Command::new(&settings.uv)
+    let mut command = Command::new(&settings.uv);
+    command
         .arg("venv")
         .arg(
             settings
@@ -665,15 +742,12 @@ fn install_python_pinned(settings: &mut Settings) -> Result<()> {
         .arg("--cache-dir")
         .arg(&settings.uv_cache)
         .env_clear()
-        .envs(env)
-        .status()
-        .context("could not run uv venv")?;
-    if !status.success() {
-        bail!(
-            "Virtual environment creation failed - exited with code {:?}",
-            status.code().unwrap_or(1)
-        );
-    }
+        .envs(env);
+    run_captured(
+        &mut command,
+        "could not run uv venv",
+        "Virtual environment creation",
+    )?;
 
     security::harden_directory(&destination)?;
     security::harden_directory(&settings.venv)?;
@@ -895,13 +969,11 @@ pub fn install_project(settings: &Settings) -> Result<()> {
     if settings.config.security.is_hardened() {
         security::scrub_tls_env(&mut command);
     }
-    let status = command.status().context("could not run uv pip install")?;
-    if !status.success() {
-        bail!(
-            "Project install failed - exited with code {:?}",
-            status.code().unwrap_or(1)
-        );
-    }
+    run_captured(
+        &mut command,
+        "could not run uv pip install",
+        "Project install",
+    )?;
     Ok(())
 }
 
@@ -954,13 +1026,11 @@ fn install_project_strict(settings: &Settings) -> Result<()> {
         .arg(&settings.dist)
         .current_dir(&settings.dist);
     security::scrub_tls_env(&mut command);
-    let status = command.status().context("could not run uv pip install")?;
-    if !status.success() {
-        bail!(
-            "Project install failed - exited with code {:?}",
-            status.code().unwrap_or(1)
-        );
-    }
+    run_captured(
+        &mut command,
+        "could not run uv pip install",
+        "Project install",
+    )?;
     Ok(())
 }
 
@@ -2153,9 +2223,14 @@ mod more_tests {
                 .and_then(|name| name.to_str())
                 .ok_or("missing filename")?,
         )?;
-        install_with_ownership(&mut settings, &dist, None)?;
+        settings.config.platform.add_to_path = true;
+        let launcher = root.join("launcher");
+        fs::write(&launcher, b"launcher")?;
+        install_with_ownership(&mut settings, &dist, Some(&launcher))?;
         assert!(is_installed(&settings));
         assert!(settings.app.join(".ivaldi-installed").is_file());
+        assert!(settings.exec.join("app").is_file());
+        assert!(fs::read_to_string(settings.home.join(".zshrc"))?.contains("alias app="));
         fs::remove_dir_all(root).ok();
         Ok(())
     }
@@ -2848,6 +2923,76 @@ mod coverage_tests {
         settings.config.platform.alias = None;
         settings.app = root.join("missing-app");
         uninstall(&settings)?;
+        fs::remove_dir_all(root).ok();
+        Ok(())
+    }
+
+    #[test]
+    fn install_display_name_prefers_alias_then_name_then_location(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let root = root("display-name")?;
+        let mut settings = settings_for(&root)?;
+        settings.config.platform.alias = Some("tool".to_string());
+        settings.config.platform.name = Some("Friendly".to_string());
+        assert_eq!(install_display_name(&settings), "tool");
+        settings.config.platform.alias = None;
+        assert_eq!(install_display_name(&settings), "Friendly");
+        settings.config.platform.name = None;
+        assert_eq!(install_display_name(&settings), "app");
+        fs::remove_dir_all(root).ok();
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn run_captured_hides_output_and_reports_failure_details(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let root = root("capture")?;
+        let quiet = root.join("quiet");
+        executable(&quiet, "echo raw-package-list\nexit 0")?;
+        run_captured(&mut Command::new(&quiet), "could not run quiet", "Install")?;
+
+        let noisy = root.join("noisy");
+        executable(
+            &noisy,
+            "echo raw-package-list\necho the-real-problem >&2\nexit 4",
+        )?;
+        let error = run_captured(&mut Command::new(&noisy), "could not run noisy", "Install")
+            .err()
+            .ok_or("expected captured failure")?
+            .to_string();
+        assert!(
+            error.contains("Install failed - exited with code 4"),
+            "{error}"
+        );
+        assert!(error.contains("the-real-problem"), "{error}");
+        assert!(!error.contains("raw-package-list"), "{error}");
+
+        let silent = root.join("silent");
+        executable(&silent, "exit 5")?;
+        let error = run_captured(
+            &mut Command::new(&silent),
+            "could not run silent",
+            "Install",
+        )
+        .err()
+        .ok_or("expected silent failure")?
+        .to_string();
+        assert!(
+            error.contains("Install failed - exited with code 5"),
+            "{error}"
+        );
+
+        let missing = root.join("missing");
+        let error = run_captured(
+            &mut Command::new(&missing),
+            "could not run missing",
+            "Install",
+        )
+        .err()
+        .ok_or("expected spawn failure")?
+        .to_string();
+        assert!(error.contains("could not run missing"), "{error}");
         fs::remove_dir_all(root).ok();
         Ok(())
     }

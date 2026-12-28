@@ -320,6 +320,7 @@ fn load_config_dict(path: &str) -> Result<Value> {
         "platform_alias": config.platform.alias,
         "platform_add_to_path": config.platform.add_to_path,
         "platform_admin": admin_mode_name(config.platform.admin),
+        "platform_skip_broken": config.platform.skip_broken,
     }))
 }
 

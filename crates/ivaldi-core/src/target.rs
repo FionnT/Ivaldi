@@ -226,6 +226,29 @@ impl BuildTarget {
         }
     }
 
+    /// A friendly, non-technical platform name for progress output.
+    pub fn display_name(self) -> String {
+        let base = match (self.os, self.arch) {
+            ("darwin", "aarch64") => "macOS (Apple Silicon)".to_string(),
+            ("darwin", "x86_64") => "macOS (Intel)".to_string(),
+            ("windows", "x86_64") => "Windows (64-bit)".to_string(),
+            ("windows", "aarch64") => "Windows (ARM64)".to_string(),
+            ("windows", "x86") => "Windows (32-bit)".to_string(),
+            ("linux", "x86_64") => "Linux (64-bit)".to_string(),
+            ("linux", "aarch64") => "Linux (ARM64)".to_string(),
+            ("linux", "arm") => "Linux (ARM)".to_string(),
+            ("linux", "powerpc64") => "Linux (PowerPC)".to_string(),
+            ("linux", "s390x") => "Linux (s390x)".to_string(),
+            ("linux", "riscv64") => "Linux (RISC-V)".to_string(),
+            (os, arch) => format!("{os} ({arch})"),
+        };
+        if self.is_musl() {
+            format!("{base}, musl")
+        } else {
+            base
+        }
+    }
+
     /// Platform tags to pass to pip when resolving wheels for this target.
     ///
     /// pip treats an explicit `--platform` value as an exact tag and does not expand
@@ -347,6 +370,33 @@ mod tests {
         let windows = BuildTarget::parse("windows", "x86_64-pc-windows-msvc")?;
         assert_eq!(windows.uv_os_name(), "windows");
         assert_eq!(windows.uv_arch_name(), "x86_64");
+        assert_eq!(mac.display_name(), "macOS (Apple Silicon)");
+        assert_eq!(windows.display_name(), "Windows (64-bit)");
+        assert_eq!(musl.display_name(), "Linux (64-bit), musl");
+        assert_eq!(arm.display_name(), "Linux (ARM)");
+        assert_eq!(ppc.display_name(), "Linux (PowerPC)");
+        let s390 = BuildTarget::parse("linux", "s390x-unknown-linux-gnu")?;
+        assert_eq!(s390.display_name(), "Linux (s390x)");
+        let riscv = BuildTarget::parse("linux", "riscv64gc-unknown-linux-gnu")?;
+        assert_eq!(riscv.display_name(), "Linux (RISC-V)");
+        let linux_arm64 = BuildTarget::parse("linux", "aarch64-unknown-linux-gnu")?;
+        assert_eq!(linux_arm64.display_name(), "Linux (ARM64)");
+        let windows_arm = BuildTarget::parse("windows", "aarch64-pc-windows-msvc")?;
+        assert_eq!(windows_arm.display_name(), "Windows (ARM64)");
+        let windows_x86 = BuildTarget::parse("windows", "i686-pc-windows-msvc")?;
+        assert_eq!(windows_x86.display_name(), "Windows (32-bit)");
+        let intel_mac = BuildTarget::parse("darwin", "x86_64-apple-darwin")?;
+        assert_eq!(intel_mac.display_name(), "macOS (Intel)");
+        let linux_x86 = BuildTarget::parse("linux", "x86_64-unknown-linux-gnu")?;
+        assert_eq!(linux_x86.display_name(), "Linux (64-bit)");
+        let fallback = BuildTarget {
+            triple: "unknown",
+            os: "plan9",
+            arch: "mips",
+            libc: None,
+            wheel_platform: "any",
+        };
+        assert_eq!(fallback.display_name(), "plan9 (mips)");
         Ok(())
     }
 

@@ -17,6 +17,7 @@ use crate::metadata::{parse_windows_version, LauncherMetadata};
 use crate::run::run_proxy;
 use crate::security;
 use crate::settings::{extract_pyproject_config_json, parse_settings_json};
+use crate::status::{output_detail, Status};
 use crate::target::BuildTarget;
 use crate::version::resolve_project_version;
 
@@ -648,6 +649,18 @@ fn build_command_with(
         validate_launcher_for(&settings_json, &project, target.is_windows())?;
     }
 
+    let project_name = project
+        .file_name()
+        .and_then(|value| value.to_str())
+        .unwrap_or("app")
+        .to_string();
+    let mut status = Status::stderr(3 + targets.len());
+    status.heading(&format!("Building {project_name}"));
+    status.step(
+        "Getting your project ready",
+        Some("Collecting the files that will go into your launcher."),
+    );
+
     let output_root = project.join("dist");
     let stage = BuildStage::create();
     prepare_target_dist(&project, stage.path())?;
@@ -665,6 +678,10 @@ fn build_command_with(
         .collect();
     collect_to_stage(&project, stage.path(), &include, &exclude)?;
 
+    status.step(
+        "Packaging your Python project",
+        Some("Finding the build tools and wrapping your project into one bundle."),
+    );
     let uv = match uv_override {
         Some(path) => path.to_path_buf(),
         None => find_uv(&settings_json, Some(location))?,
@@ -674,21 +691,6 @@ fn build_command_with(
     let wheel_name = build_project_wheel(&uv, stage.path(), wheel_house.path())?;
     let wheel = wheel_house.path().join(&wheel_name);
     let universal_wheel = wheel_name.ends_with("-none-any.whl");
-    if !universal_wheel {
-        let foreign: Vec<&str> = targets
-            .iter()
-            .filter(|target| !target.is_host())
-            .map(|target| target.triple)
-            .collect();
-        if !foreign.is_empty() {
-            bail!(
-                "Project wheel {wheel_name} is platform-specific; this host can only build the host target {}. Remove {} from [{}].targets or build on each target host.",
-                BuildTarget::current()?.triple,
-                foreign.join(", "),
-                system
-            );
-        }
-    }
     let include_wheels = settings_json["app"]["build"]["include_wheels"]
         .as_bool()
         .unwrap_or(false);
@@ -702,10 +704,7 @@ fn build_command_with(
     let platform = &settings_json["platform"];
     let alias = platform["alias"].as_str();
     let name = platform["name"].as_str();
-    let project_name = project
-        .file_name()
-        .and_then(|value| value.to_str())
-        .unwrap_or("app");
+    let skip_broken = platform["skip_broken"].as_bool().unwrap_or(false);
     let launcher = &settings_json["launcher"];
     let icon = launcher["icon"]
         .as_str()
@@ -722,74 +721,115 @@ fn build_command_with(
     let output_stage = BuildStage::create();
     fs::create_dir_all(output_stage.path())?;
     let mut staged_outputs = Vec::new();
+    let mut skipped_targets = 0usize;
     for target in targets {
-        let dist = location.join("dist").join(target.triple);
-        prepare_target_dist(&project, &dist)?;
-        fs::copy(&wheel, dist.join(&wheel_name))?;
-        fs::write(dist.join(".ivaldi-wheel"), &wheel_name)?;
-        let wheel = dist.join(&wheel_name);
-        if include_wheels {
-            let requirement = wheel_requirement(&wheel, all_extras)?;
-            let python_version = settings_json["python"]["version"]
-                .as_str()
-                .filter(|value| !value.is_empty())
-                .ok_or_else(|| anyhow!("Missing required Ivaldi setting: python.version"))?;
-            let command = dependency_wheel_command_for_target(
-                &uv.to_string_lossy(),
-                &uv_build_args,
-                &uvx_build_args,
-                Some(python_version),
-                &requirement,
-                &dist.to_string_lossy(),
-                (!target.is_host()).then_some(target),
-            );
-            let status = Command::new(&command[0])
-                .args(&command[1..])
-                .current_dir(&project)
-                .status()
-                .context("could not collect dependency wheels")?;
-            if !status.success() {
-                if target.is_host() {
-                    bail!(
-                        "Dependency wheel collection failed for {} - exited with code {:?}",
-                        target.triple,
-                        status.code().unwrap_or(1)
-                    );
-                }
+        let platform_label = target.display_name();
+        let target_step = format!("Building the launcher for {platform_label}");
+        status.step(
+            &target_step,
+            Some("Gathering everything this version of the app needs to run."),
+        );
+        let result = (|| -> Result<(PathBuf, String, String, bool)> {
+            if !universal_wheel && !target.is_host() {
                 bail!(
-                    "Dependency wheel collection failed for {} - exited with code {:?}. Only prebuilt wheels can be embedded for a non-host target; packages without target wheels must be supplied as wheels or built on that target.",
+                    "Project wheel {wheel_name} is platform-specific; this host can only build the host target {}. Remove {} from [{}].targets or build on each target host.",
+                    BuildTarget::current()?.triple,
                     target.triple,
-                    status.code().unwrap_or(1)
+                    system
                 );
             }
+            let dist = location.join("dist").join(target.triple);
+            prepare_target_dist(&project, &dist)?;
+            fs::copy(&wheel, dist.join(&wheel_name))?;
+            fs::write(dist.join(".ivaldi-wheel"), &wheel_name)?;
+            let wheel = dist.join(&wheel_name);
+            if include_wheels {
+                status.detail("Collecting the Python packages your project depends on...");
+                let requirement = wheel_requirement(&wheel, all_extras)?;
+                let python_version = settings_json["python"]["version"]
+                    .as_str()
+                    .filter(|value| !value.is_empty())
+                    .ok_or_else(|| anyhow!("Missing required Ivaldi setting: python.version"))?;
+                let command = dependency_wheel_command_for_target(
+                    &uv.to_string_lossy(),
+                    &uv_build_args,
+                    &uvx_build_args,
+                    Some(python_version),
+                    &requirement,
+                    &dist.to_string_lossy(),
+                    (!target.is_host()).then_some(target),
+                );
+                let output = Command::new(&command[0])
+                    .args(&command[1..])
+                    .current_dir(&project)
+                    .output()
+                    .context("could not collect dependency wheels")?;
+                if !output.status.success() {
+                    let detail = output_detail(&output);
+                    let detail = if detail.is_empty() {
+                        String::new()
+                    } else {
+                        format!("\n{detail}")
+                    };
+                    if target.is_host() {
+                        bail!(
+                            "Dependency wheel collection failed for {} - exited with code {:?}{detail}",
+                            target.triple,
+                            output.status.code().unwrap_or(1)
+                        );
+                    }
+                    bail!(
+                        "Dependency wheel collection failed for {} - exited with code {:?}. Only prebuilt wheels can be embedded for a non-host target; packages without target wheels must be supplied as wheels or built on that target.{detail}",
+                        target.triple,
+                        output.status.code().unwrap_or(1)
+                    );
+                }
+            }
+            if security.is_hardened() {
+                status.detail("Preparing the extra security checks for this build...");
+            }
+            prepare_security(
+                &settings_json,
+                security,
+                &uv,
+                location,
+                &dist,
+                &wheel,
+                target,
+            )?;
+            status.detail("Assembling the launcher...");
+            let host = find_launcher_host(location, target)?;
+            let legacy_name = get_executable_name(alias, name, &project_name, target.is_windows());
+            let executable_name = target_executable_name(legacy_name.clone(), target);
+            let version = resolve_project_version(&project, &dist, app_version)?.0;
+            let metadata = LauncherMetadata {
+                company_name: launcher["company_name"].as_str().map(str::to_string),
+                product_name: launcher["product_name"].as_str().map(str::to_string),
+                file_description: launcher["file_description"].as_str().map(str::to_string),
+                icon: icon.clone(),
+                version: Some(version),
+            };
+            let metadata_json = serde_json::to_string(&metadata)?;
+            let staged = output_stage.path().join(&executable_name);
+            assemble_launcher(&host, &dist, &staged, Some(&metadata_json))?;
+            Ok((staged, executable_name, legacy_name, target.is_host()))
+        })();
+        match result {
+            Ok(staged) => staged_outputs.push(staged),
+            Err(error) if skip_broken => {
+                skipped_targets += 1;
+                let reason = error.to_string().replace('\n', " ");
+                status.warning(&format!("Skipped {platform_label}: {reason}"));
+            }
+            Err(error) => return Err(error),
         }
-        prepare_security(
-            &settings_json,
-            security,
-            &uv,
-            location,
-            &dist,
-            &wheel,
-            target,
-        )?;
-        let host = find_launcher_host(location, target)?;
-        let legacy_name = get_executable_name(alias, name, project_name, target.is_windows());
-        let executable_name = target_executable_name(legacy_name.clone(), target);
-        let version = resolve_project_version(&project, &dist, app_version)?.0;
-        let metadata = LauncherMetadata {
-            company_name: launcher["company_name"].as_str().map(str::to_string),
-            product_name: launcher["product_name"].as_str().map(str::to_string),
-            file_description: launcher["file_description"].as_str().map(str::to_string),
-            icon: icon.clone(),
-            version: Some(version),
-        };
-        let metadata_json = serde_json::to_string(&metadata)?;
-        let staged = output_stage.path().join(&executable_name);
-        assemble_launcher(&host, &dist, &staged, Some(&metadata_json))?;
-        staged_outputs.push((staged, executable_name, legacy_name, target.is_host()));
     }
 
     // Publish only after every target succeeds so a failed build does not leave partial artifacts.
+    status.step(
+        "Finishing up",
+        Some("Saving your finished launchers to the dist folder."),
+    );
     fs::create_dir_all(&output_root)?;
     let mut outputs = Vec::new();
     for (staged, executable_name, legacy_name, is_host) in staged_outputs {
@@ -803,6 +843,27 @@ fn build_command_with(
             })?;
         }
         outputs.push(target_output);
+    }
+    if outputs.is_empty() {
+        status.success(&format!(
+            "Build finished for {project_name}, but no launchers were built."
+        ));
+    } else {
+        status.success(&format!("Build complete! {project_name} is ready to run."));
+        for output in &outputs {
+            let shown = output.strip_prefix(&project).unwrap_or(output);
+            status.line(&shown.to_string_lossy());
+        }
+    }
+    if skipped_targets > 0 {
+        let label = if skipped_targets == 1 {
+            "target"
+        } else {
+            "targets"
+        };
+        status.line(&format!(
+            "Skipped {skipped_targets} {label}; see the warnings above."
+        ));
     }
     Ok(outputs)
 }
@@ -1352,6 +1413,9 @@ mod command_tests {
                 ),
             ),
         )?;
+        let host_binary = location.join("_bin").join(host.launcher_host_name());
+        fs::create_dir_all(host_binary.parent().ok_or("missing parent")?)?;
+        fs::write(&host_binary, b"HOST")?;
 
         let valid_wheel = root.join("valid.whl");
         let mut archive = zip::ZipWriter::new(fs::File::create(&valid_wheel)?);
@@ -1377,6 +1441,83 @@ mod command_tests {
         assert!(error.contains("platform-specific"), "{error}");
         assert!(error.contains(foreign.triple), "{error}");
         assert!(!project.join("dist").exists());
+        fs::remove_dir_all(root).ok();
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn skips_broken_targets_when_configured() -> Result<(), Box<dyn std::error::Error>> {
+        let root = temp_root("skip-broken")?;
+        let project = root.join("project");
+        let location = root.join("location");
+        fs::create_dir_all(project.join("pkg"))?;
+        fs::write(project.join("pkg/__init__.py"), "x")?;
+        fs::write(
+            project.join("pyproject.toml"),
+            "[build-system]\nrequires=[\"setuptools\"]\nbuild-backend=\"setuptools.build_meta\"\n[project]\nname=\"demo\"\nversion=\"1.0.0\"\n",
+        )?;
+        let host = BuildTarget::current()?;
+        let system = current_platform_name().to_ascii_lowercase();
+        let foreign = BuildTarget::for_os(&system)
+            .into_iter()
+            .find(|target| !target.is_host())
+            .ok_or("no foreign target for this OS")?;
+        let base = "[app]\nmode = \"proxy\"\nentrypoint = \"pkg:main\"\ninclude = [\"pkg/**/*\"]\n[uv]\nversion = \"0.12.3\"\n[python]\nversion = \"3.14.5\"\n[darwin]\nlocation = \"demo\"\nalias = \"demo\"\nadd_to_path = false\n[linux]\nlocation = \"demo\"\nalias = \"demo\"\nadd_to_path = false\n[windows]\nlocation = \"demo\"\nalias = \"demo\"\nadd_to_path = false\n";
+        let config = base.replace(
+            &format!("[{system}]\n"),
+            &format!(
+                "[{system}]\ntargets = [\"{}\", \"{}\"]\nskip-broken = true\n",
+                host.triple, foreign.triple
+            ),
+        );
+        fs::write(project.join("ivaldi.toml"), &config)?;
+        let host_binary = location.join("_bin").join(host.launcher_host_name());
+        fs::create_dir_all(host_binary.parent().ok_or("missing parent")?)?;
+        fs::write(&host_binary, b"HOST")?;
+
+        let valid_wheel = root.join("valid.whl");
+        let mut archive = zip::ZipWriter::new(fs::File::create(&valid_wheel)?);
+        archive.start_file("pkg/__init__.py", zip::write::SimpleFileOptions::default())?;
+        use std::io::Write;
+        archive.write_all(b"x")?;
+        archive.finish()?;
+        let uv = root.join("uv");
+        fs::write(
+            &uv,
+            format!(
+                "#!/bin/sh\nif [ \"$1\" = \"build\" ]; then\n  while [ $# -gt 0 ]; do if [ \"$1\" = \"--out-dir\" ]; then out=\"$2\"; fi; shift; done\n  cp '{}' \"$out/demo-1.0.0-cp314-cp314-macosx_11_0_arm64.whl\"\nfi\nexit 0\n",
+                valid_wheel.display()
+            ),
+        )?;
+        fs::set_permissions(&uv, fs::Permissions::from_mode(0o755))?;
+        crate::settle_script();
+
+        let outputs = build_command_with(&location, &project, Some(&uv))?;
+        assert_eq!(outputs.len(), 1);
+        let expected_name = if host.is_windows() {
+            format!("demo-{}.exe", host.triple)
+        } else {
+            format!("demo-{}", host.triple)
+        };
+        assert_eq!(outputs[0], project.join("dist").join(expected_name));
+        let legacy_name = if host.is_windows() {
+            "demo.exe"
+        } else {
+            "demo"
+        };
+        assert!(project.join("dist").join(legacy_name).is_file());
+
+        let only_broken = base.replace(
+            &format!("[{system}]\n"),
+            &format!(
+                "[{system}]\ntargets = [\"{}\"]\nskip-broken = true\n",
+                foreign.triple
+            ),
+        );
+        fs::write(project.join("ivaldi.toml"), only_broken)?;
+        let outputs = build_command_with(&location, &project, Some(&uv))?;
+        assert!(outputs.is_empty());
         fs::remove_dir_all(root).ok();
         Ok(())
     }

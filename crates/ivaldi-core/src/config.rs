@@ -111,6 +111,8 @@ struct RawPlatform {
     targets: Option<Vec<String>>,
     add_to_path: Option<bool>,
     admin: Option<AdminSetting>,
+    #[serde(rename = "skip-broken")]
+    skip_broken: Option<bool>,
 }
 
 #[derive(Debug, Deserialize, Clone)]
@@ -172,6 +174,7 @@ pub struct PlatformConfig {
     pub targets: Vec<&'static BuildTarget>,
     pub add_to_path: bool,
     pub admin: AdminMode,
+    pub skip_broken: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -296,6 +299,7 @@ fn parse_config_for(content: &str, system: &str) -> Result<Config> {
             _ => bail!("platform.admin must be true, false, 'run', or 'install'"),
         },
     };
+    let skip_broken = raw_platform.skip_broken.unwrap_or(false);
 
     Ok(Config {
         mode,
@@ -322,6 +326,7 @@ fn parse_config_for(content: &str, system: &str) -> Result<Config> {
             targets,
             add_to_path,
             admin,
+            skip_broken,
         },
     })
 }
@@ -491,6 +496,19 @@ mod tests {
             "{base}[linux]\nlocation = \"app\"\nalias = \"app\"\nadd_to_path = false\ntargets = [\"x86_64-apple-darwin\"]\n"
         );
         assert!(parse_config_for(&invalid, "Linux").is_err());
+        assert!(!parse_config_for(&default, "Linux")?.platform.skip_broken);
+        let skip_broken = format!(
+            "{base}[linux]\nlocation = \"app\"\nalias = \"app\"\nadd_to_path = false\nskip-broken = true\n"
+        );
+        assert!(
+            parse_config_for(&skip_broken, "Linux")?
+                .platform
+                .skip_broken
+        );
+        let invalid_skip = format!(
+            "{base}[linux]\nlocation = \"app\"\nalias = \"app\"\nadd_to_path = false\nskip-broken = \"yes\"\n"
+        );
+        assert!(parse_config_for(&invalid_skip, "Linux").is_err());
         Ok(())
     }
 }
