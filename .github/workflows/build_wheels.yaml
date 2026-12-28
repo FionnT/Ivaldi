@@ -15,6 +15,7 @@ on:
 
 permissions:
   contents: read
+  packages: read
 
 jobs:
   build-wheels:
@@ -24,31 +25,35 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ inputs.release_tag }}
-      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
-      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
-          context: .
-          file: build/toolchain.Dockerfile
-          platforms: linux/amd64
-          load: true
-          provenance: false
-          tags: ivaldi-toolchain:latest
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - name: Pull toolchain image
+        shell: bash
+        run: docker pull ghcr.io/fionnt/ivaldi:rust-cross-platform-compiler
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
-          key: Linux-wheels-${{ hashFiles('Cargo.lock') }}
+          key: Linux-cargo-${{ hashFiles('Cargo.lock') }}
           restore-keys: |
-            Linux-wheels-
+            Linux-cargo-
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: build/cross-target
+          key: Linux-target-${{ hashFiles('build/toolchain.Dockerfile', 'Cargo.lock', 'rust-toolchain.toml', 'targets.toml') }}
+          restore-keys: |
+            Linux-target-
       - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
       - name: Build and verify wheels
         shell: bash
         env:
           RELEASE_TAG: ${{ inputs.release_tag }}
           VERSION_SUFFIX: ${{ inputs.version_suffix }}
+          TOOLCHAIN_IMAGE: ghcr.io/fionnt/ivaldi:rust-cross-platform-compiler
         run: |
           mkdir -p "$HOME/.cargo/registry" "$HOME/.cargo/git"
           cleanup() {
@@ -65,7 +70,7 @@ jobs:
             --volume "$HOME/.cargo/git:/usr/local/cargo/git" \
             --env RELEASE_TAG \
             --env VERSION_SUFFIX \
-            ivaldi-toolchain:latest \
+            "$TOOLCHAIN_IMAGE" \
             bash -c 'python3 scripts/set_version.py "${RELEASE_TAG}${VERSION_SUFFIX}" && python3 build/build.py --verify --smoke'
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

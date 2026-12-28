@@ -198,7 +198,7 @@ def build_launcher_zig(target: Target, stage: Path) -> Path:
         raise RuntimeError("SDKROOT must point to a macOS SDK when cross-compiling macOS wheels")
     ensure_rust_target(target.rust_target)
 
-    target_dir = BUILD_DIR / "cross-target" / target.id
+    target_dir = BUILD_DIR / "cross-target"
     target_dir.mkdir(parents=True, exist_ok=True)
     command = [
         zigbuild,
@@ -225,7 +225,7 @@ def build_launcher_xwin(target: Target, stage: Path) -> Path:
     xwin = require_cargo_xwin()
     ensure_rust_target(target.rust_target)
 
-    target_dir = BUILD_DIR / "cross-target" / target.id
+    target_dir = BUILD_DIR / "cross-target"
     target_dir.mkdir(parents=True, exist_ok=True)
     env = os.environ.copy()
     env.update(build_environment(target))
