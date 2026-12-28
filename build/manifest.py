@@ -69,6 +69,24 @@ class Target:
         return self.wheel_platform.removesuffix(suffix)
 
 
+TARGET_GROUPS = ("linux", "macos", "windows-x64", "windows-arm64")
+
+
+def target_group(target: Target) -> str:
+    """Return the release job group responsible for a target."""
+
+    if target.os == "linux":
+        return "linux"
+    if target.os == "macos":
+        return "macos"
+    if target.os == "windows":
+        if target.architecture == "aarch64":
+            return "windows-arm64"
+        if target.architecture in {"x86_64", "x86"}:
+            return "windows-x64"
+    raise ValueError(f"target {target.id} ({target.os}/{target.architecture}) has no release job group")
+
+
 @dataclass(frozen=True)
 class BuildSpec:
     """One concrete platform wheel build."""
@@ -121,6 +139,14 @@ class Manifest:
     def specs_for(self, target_ids: list[str] | None = None) -> Iterator[BuildSpec]:
         for target in self.targets_for(target_ids):
             yield BuildSpec(target=target)
+
+    def specs_for_group(self, group: str) -> Iterator[BuildSpec]:
+        if group not in TARGET_GROUPS:
+            known = ", ".join(TARGET_GROUPS)
+            raise ValueError(f"unknown target group {group!r}; known groups: {known}")
+        for target in self.targets.values():
+            if target_group(target) == group:
+                yield BuildSpec(target=target)
 
 
 def _is_musl() -> bool:

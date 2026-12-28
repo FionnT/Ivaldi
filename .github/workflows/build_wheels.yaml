@@ -44,17 +44,7 @@ jobs:
         run: python scripts/set_version.py "${RELEASE_TAG}${VERSION_SUFFIX}"
       - name: Build and verify Linux wheels
         shell: bash
-        run: |
-          python build/build.py \
-            --target linux-glibc-x86_64 \
-            --target linux-glibc-aarch64 \
-            --target linux-musl-x86_64 \
-            --target linux-musl-aarch64 \
-            --target linux-glibc-armv7l \
-            --target linux-glibc-ppc64le \
-            --target linux-glibc-s390x \
-            --target linux-glibc-riscv64 \
-            --verify --smoke
+        run: python build/build.py --group linux --verify --smoke
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: wheels-linux
@@ -98,18 +88,14 @@ jobs:
         run: python scripts/set_version.py "${RELEASE_TAG}${VERSION_SUFFIX}"
       - name: Build and verify macOS wheels
         shell: bash
-        run: |
-          python build/build.py \
-            --target macos-aarch64 \
-            --target macos-x86_64 \
-            --verify --smoke
+        run: python build/build.py --group macos --verify --smoke
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: wheels-macos
           path: build/dist/**/*.whl
 
   build-windows-x64:
-    name: Build Windows x64/x86 wheels
+    name: Build Windows x64 wheels
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -138,13 +124,9 @@ jobs:
           RELEASE_TAG: ${{ inputs.release_tag }}
           VERSION_SUFFIX: ${{ inputs.version_suffix }}
         run: python scripts/set_version.py "${RELEASE_TAG}${VERSION_SUFFIX}"
-      - name: Build and verify Windows x64/x86 wheels
+      - name: Build and verify Windows x64 wheels
         shell: bash
-        run: |
-          python build/build.py \
-            --target windows-x86_64 \
-            --target windows-x86 \
-            --verify --smoke
+        run: python build/build.py --group windows-x64 --verify --smoke
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: wheels-windows-x64
@@ -182,10 +164,7 @@ jobs:
         run: python scripts/set_version.py "${RELEASE_TAG}${VERSION_SUFFIX}"
       - name: Build and verify Windows ARM64 wheels
         shell: bash
-        run: |
-          python build/build.py \
-            --target windows-aarch64 \
-            --verify --smoke
+        run: python build/build.py --group windows-arm64 --verify --smoke
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: wheels-windows-arm64

@@ -15,7 +15,7 @@ ROOT = BUILD_DIR.parent
 sys.path.insert(0, str(BUILD_DIR))
 
 from host_build import build_environment
-from manifest import BuildSpec, Manifest, Target, host_rust_target
+from manifest import TARGET_GROUPS, BuildSpec, Manifest, Target, host_rust_target
 from wheel_builder import build_wheel
 
 
@@ -314,13 +314,17 @@ def verify(wheel: Path, spec: BuildSpec, smoke: bool) -> None:
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--target", action="append", help="target ID from targets.toml")
+    parser.add_argument("--group", choices=TARGET_GROUPS, help="build all targets in a release job group from targets.toml")
     parser.add_argument("--list", action="store_true", help="list selected build specifications")
     parser.add_argument("--check", action="store_true", help="validate prerequisites and exit")
     parser.add_argument("--clean", action="store_true", help="remove local build outputs")
     parser.add_argument("--verify", action="store_true", help="check the wheel after building")
     parser.add_argument("--smoke", action="store_true", help="with --verify, run target smoke tests")
     parser.add_argument("--keep-stage", action="store_true", help="keep packaging source trees")
-    return parser.parse_args()
+    args = parser.parse_args()
+    if args.target and args.group:
+        parser.error("--target and --group cannot be used together")
+    return args
 
 
 def main() -> int:
@@ -332,7 +336,10 @@ def main() -> int:
         print("Removed build/work, build/native-target, and build/dist")
         return 0
 
-    specs = list(manifest.specs_for(target_ids=args.target))
+    if args.group:
+        specs = list(manifest.specs_for_group(args.group))
+    else:
+        specs = list(manifest.specs_for(target_ids=args.target))
 
     if args.list:
         for spec in specs:
@@ -340,6 +347,9 @@ def main() -> int:
         return 0
 
     if not specs:
+        if args.group:
+            print(f"No build specifications selected for group {args.group}")
+            return 0
         print("No build specifications selected", file=sys.stderr)
         return 2
 
