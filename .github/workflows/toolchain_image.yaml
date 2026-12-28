@@ -32,7 +32,7 @@ jobs:
           file: build/toolchain.Dockerfile
           platforms: linux/amd64
           push: true
-          provenance: false
+          provenance: true
           tags: ghcr.io/fionnt/ivaldi:rust-cross-platform-compiler
           cache-from: type=gha
           cache-to: type=gha,mode=max
