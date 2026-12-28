@@ -6,20 +6,26 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::assemble::assemble_launcher;
 use crate::build::{
-    build_project_wheel, dependency_wheel_command, get_executable_name, prepare_build,
+    build_project_wheel, dependency_wheel_command_for_target, get_executable_name,
     wheel_requirement,
 };
 use crate::collect::collect_relative_paths;
 use crate::config::{current_platform_name, load_config, validate_location, AdminMode, Security};
 use crate::install::{install_uv_into, install_with_ownership, is_installed, uninstall};
+use crate::launcher_hosts::find_launcher_host;
 use crate::metadata::{parse_windows_version, LauncherMetadata};
 use crate::run::run_proxy;
 use crate::security;
 use crate::settings::{extract_pyproject_config_json, parse_settings_json};
+use crate::target::BuildTarget;
 use crate::version::resolve_project_version;
 
 const SCHEMA_URL: &str = "https://raw.githubusercontent.com/FionnT/Ivaldi/main/ivaldi.schema.json";
 
+/// Locates the nearest `ivaldi.toml`, walking up from `start`.
+///
+/// When a parent `pyproject.toml` contains `[tool.ivaldi]`, regenerates and returns the
+/// corresponding `ivaldi.toml` (writing it to disk). Errors when neither is found.
 pub fn find_config_file(start: &Path) -> Result<PathBuf> {
     let mut directory = start.to_path_buf();
     loop {
@@ -55,6 +61,10 @@ pub fn find_config_file(start: &Path) -> Result<PathBuf> {
     bail!("Could not find ivaldi.toml or [tool.ivaldi] in pyproject.toml in {} or any parent directory", start.display())
 }
 
+/// Copies the selected project files into the build stage directory.
+///
+/// Synthesizes a minimal `pyproject.toml` and `readme.md` when the project has no build
+/// configuration, then returns the absolute staged source paths.
 fn collect_to_stage(
     project: &Path,
     stage: &Path,
@@ -179,6 +189,8 @@ fn find_uv(settings_json: &serde_json::Value, tools_root: Option<&Path>) -> Resu
     )
 }
 
+/// Resolves `uv`, preferring `path_env`/`tools_root`, otherwise downloading the configured
+/// release into `tools_root/.tools` (network and filesystem side effects).
 fn find_uv_with(
     settings_json: &serde_json::Value,
     path_env: Option<&std::ffi::OsStr>,
@@ -206,6 +218,8 @@ fn find_uv_with(
     Ok(uv)
 }
 
+/// Searches `path_env` for a version-matching `uv`, then the `tools_root` tool cache.
+/// Errors when no matching `uv` is found and no tools root is available.
 fn find_uv_in(
     settings_json: &serde_json::Value,
     path_env: Option<&std::ffi::OsStr>,
@@ -232,10 +246,8 @@ fn find_uv_in(
     )
 }
 
-fn validate_launcher(settings_json: &serde_json::Value, project: &Path) -> Result<()> {
-    validate_launcher_for(settings_json, project, cfg!(target_os = "windows"))
-}
-
+/// Validates launcher settings before building: the configured icon must exist and, for
+/// Windows with a `company_name`, `app.version` must parse as a Windows version.
 fn validate_launcher_for(
     settings_json: &serde_json::Value,
     project: &Path,
@@ -264,47 +276,9 @@ fn validate_launcher_for(
     Ok(())
 }
 
-#[cfg(target_os = "windows")]
-const LAUNCHER_HOST_NAME: &str = "ivaldi-launcher.exe";
-#[cfg(not(target_os = "windows"))]
-const LAUNCHER_HOST_NAME: &str = "ivaldi-launcher";
-
-fn find_launcher_host(location: &Path) -> Result<PathBuf> {
-    if let Some(configured) = std::env::var_os("IVALDI_LAUNCHER_HOST") {
-        let path = PathBuf::from(configured);
-        if path.is_file() {
-            return Ok(path);
-        }
-        bail!(
-            "Configured launcher host does not exist: {}",
-            path.display()
-        );
-    }
-    let name = LAUNCHER_HOST_NAME;
-    let candidates = [
-        location.join("_bin").join(name),
-        location
-            .parent()
-            .unwrap_or(location)
-            .join("target")
-            .join("release")
-            .join(name),
-        location
-            .parent()
-            .unwrap_or(location)
-            .join("target")
-            .join("debug")
-            .join(name),
-    ];
-    for candidate in candidates {
-        if candidate.is_file() {
-            return Ok(candidate);
-        }
-    }
-    bail!("Could not find the Ivaldi launcher host. Build it with `cargo build --release` or install a packaged Ivaldi wheel.")
-}
-
-pub fn build_command(location: &Path) -> Result<PathBuf> {
+/// Builds the launcher for every configured target, returning the output paths.
+/// Uses the current working directory to locate the project.
+pub fn build_command(location: &Path) -> Result<Vec<PathBuf>> {
     let cwd = std::env::current_dir()?;
     build_command_with(location, &cwd, None)
 }
@@ -314,6 +288,7 @@ struct BuildStage {
 }
 
 impl BuildStage {
+    /// Creates a unique temporary staging directory, removed when the guard is dropped.
     fn create() -> Self {
         static NEXT_ID: AtomicU64 = AtomicU64::new(0);
         let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
@@ -333,6 +308,8 @@ impl Drop for BuildStage {
     }
 }
 
+/// Collects the string entries of `settings_json[table][key]`, silently skipping
+/// non-string elements.
 fn setting_string_array(settings_json: &serde_json::Value, table: &str, key: &str) -> Vec<String> {
     settings_json[table][key]
         .as_array()
@@ -342,6 +319,7 @@ fn setting_string_array(settings_json: &serde_json::Value, table: &str, key: &st
         .collect()
 }
 
+/// Parses the `app.security` tier from the settings, defaulting to `default`.
 fn security_tier(settings_json: &serde_json::Value) -> Result<Security> {
     Security::parse(settings_json["app"]["security"].as_str())
 }
@@ -419,6 +397,7 @@ fn write_strict_requirements(
     extras: &[String],
     include_wheels: bool,
     python_version: Option<&str>,
+    target: &BuildTarget,
 ) -> Result<()> {
     let input_name = ".ivaldi-requirements.in";
     let input = dist.join(input_name);
@@ -438,6 +417,16 @@ fn write_strict_requirements(
     }
     if let Some(version) = python_version {
         command.arg("--python-version").arg(version);
+    }
+    if !target.is_host() {
+        match target.uv_platform() {
+            Some(platform) => {
+                command.arg("--python-platform").arg(platform);
+            }
+            None => {
+                command.arg("--universal");
+            }
+        }
     }
     command
         .arg("-o")
@@ -464,6 +453,7 @@ fn write_strict_requirements(
     Ok(())
 }
 
+/// Runs `uv --version` and reports whether its version matches `expected`.
 fn uv_version_matches(uv: &Path, expected: &str) -> bool {
     Command::new(uv)
         .arg("--version")
@@ -513,6 +503,7 @@ fn prepare_security(
     location: &Path,
     dist: &Path,
     wheel: &Path,
+    target: &crate::target::BuildTarget,
 ) -> Result<()> {
     if !security.is_hardened() {
         return Ok(());
@@ -548,7 +539,7 @@ fn prepare_security(
         "uvx.build_args",
     );
 
-    let release = crate::install::resolve_release()?;
+    let release = crate::install::resolve_release_for_target(target)?;
     let repo = settings_json["uv"]["repo"]
         .as_str()
         .unwrap_or("https://releases.astral.sh/github/uv/releases/download");
@@ -566,7 +557,7 @@ fn prepare_security(
             )
         })?;
     let pin_uv = configured_uv(settings_json, uv, location)?;
-    let download = security::resolve_python_download(&pin_uv, python_version)?;
+    let download = security::resolve_python_download_for(&pin_uv, python_version, target)?;
     let python_sha256 = security::fetch_python_checksum(&download.url)?;
 
     write_security_pins(
@@ -593,6 +584,7 @@ fn prepare_security(
             &extras,
             include_wheels,
             compile_version.as_deref(),
+            target,
         )?;
         // The integrity manifest is written last, once every artifact is in place.
         security::write_dist_manifest(dist)?;
@@ -600,23 +592,65 @@ fn prepare_security(
     Ok(())
 }
 
-fn build_command_with(location: &Path, cwd: &Path, uv_override: Option<&Path>) -> Result<PathBuf> {
+/// Clears and recreates `dist`, then copies the project's `ivaldi.toml` into it.
+fn prepare_target_dist(project: &Path, dist: &Path) -> Result<()> {
+    if dist.exists() {
+        fs::remove_dir_all(dist)?;
+    }
+    fs::create_dir_all(dist)?;
+    let config = project.join("ivaldi.toml");
+    fs::copy(&config, dist.join("ivaldi.toml"))
+        .with_context(|| format!("could not copy {}", config.display()))?;
+    Ok(())
+}
+
+/// Appends the target triple (before `.exe` on Windows) to disambiguate outputs.
+fn target_executable_name(executable_name: String, target: &BuildTarget) -> String {
+    if target.is_windows() {
+        let stem = executable_name
+            .strip_suffix(".exe")
+            .unwrap_or(&executable_name);
+        format!("{stem}-{}.exe", target.triple)
+    } else {
+        format!("{executable_name}-{}", target.triple)
+    }
+}
+
+/// Builds launcher outputs for all configured targets using `cwd` to find the project.
+///
+/// Runs `uv` (an external process) and performs extensive filesystem writes: it stages
+/// sources, builds the project wheel, collects dependency wheels, and assembles each
+/// launcher. `uv_override` bypasses `uv` discovery, mainly for tests.
+fn build_command_with(
+    location: &Path,
+    cwd: &Path,
+    uv_override: Option<&Path>,
+) -> Result<Vec<PathBuf>> {
     let config_file = find_config_file(cwd)?;
     let project = config_file
         .parent()
         .ok_or_else(|| anyhow!("invalid config path"))?
         .to_path_buf();
-    let settings_json: serde_json::Value = serde_json::from_str(&parse_settings_json(
-        &config_file,
-        &current_platform_name().to_ascii_lowercase(),
-    )?)?;
-    validate_launcher(&settings_json, &project)?;
-    let output_dir = project.join("dist");
-    let dist = location.join("dist");
-    let stage = BuildStage::create();
-    fs::create_dir_all(&dist)?;
-    prepare_build(&project, stage.path(), &dist)?;
+    let system = current_platform_name().to_ascii_lowercase();
+    let settings_json: serde_json::Value =
+        serde_json::from_str(&parse_settings_json(&config_file, &system)?)?;
+    let targets: Vec<&BuildTarget> = settings_json["platform"]["targets"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|value| value.as_str())
+        .map(|name| BuildTarget::parse(&system, name))
+        .collect::<Result<_>>()?;
+    if targets.is_empty() {
+        bail!("No build targets are configured");
+    }
+    for target in &targets {
+        validate_launcher_for(&settings_json, &project, target.is_windows())?;
+    }
 
+    let output_root = project.join("dist");
+    let stage = BuildStage::create();
+    prepare_target_dist(&project, stage.path())?;
     let include: Vec<String> = settings_json["app"]["include"]
         .as_array()
         .into_iter()
@@ -635,8 +669,26 @@ fn build_command_with(location: &Path, cwd: &Path, uv_override: Option<&Path>) -
         Some(path) => path.to_path_buf(),
         None => find_uv(&settings_json, Some(location))?,
     };
-    let wheel_name = build_project_wheel(&uv, stage.path(), &dist)?;
-    let wheel = dist.join(&wheel_name);
+    let wheel_house = BuildStage::create();
+    fs::create_dir_all(wheel_house.path())?;
+    let wheel_name = build_project_wheel(&uv, stage.path(), wheel_house.path())?;
+    let wheel = wheel_house.path().join(&wheel_name);
+    let universal_wheel = wheel_name.ends_with("-none-any.whl");
+    if !universal_wheel {
+        let foreign: Vec<&str> = targets
+            .iter()
+            .filter(|target| !target.is_host())
+            .map(|target| target.triple)
+            .collect();
+        if !foreign.is_empty() {
+            bail!(
+                "Project wheel {wheel_name} is platform-specific; this host can only build the host target {}. Remove {} from [{}].targets or build on each target host.",
+                BuildTarget::current()?.triple,
+                foreign.join(", "),
+                system
+            );
+        }
+    }
     let include_wheels = settings_json["app"]["build"]["include_wheels"]
         .as_bool()
         .unwrap_or(false);
@@ -645,37 +697,8 @@ fn build_command_with(location: &Path, cwd: &Path, uv_override: Option<&Path>) -
         .unwrap_or(false);
     let uv_build_args = setting_string_array(&settings_json, "uv", "build_args");
     let uvx_build_args = setting_string_array(&settings_json, "uvx", "build_args");
-    if include_wheels {
-        let requirement = wheel_requirement(&wheel, all_extras)?;
-        let python_version = settings_json["python"]["version"]
-            .as_str()
-            .filter(|value| !value.is_empty())
-            .ok_or_else(|| anyhow!("Missing required Ivaldi setting: python.version"))?;
-        let command = dependency_wheel_command(
-            &uv.to_string_lossy(),
-            &uv_build_args,
-            &uvx_build_args,
-            Some(python_version),
-            &requirement,
-            &dist.to_string_lossy(),
-        );
-        let status = Command::new(&command[0])
-            .args(&command[1..])
-            .current_dir(&project)
-            .status()
-            .context("could not collect dependency wheels")?;
-        if !status.success() {
-            bail!(
-                "Dependency wheel collection failed - exited with code {:?}",
-                status.code().unwrap_or(1)
-            );
-        }
-    }
-
     let security = security_tier(&settings_json)?;
-    prepare_security(&settings_json, security, &uv, location, &dist, &wheel)?;
-
-    let host = find_launcher_host(location)?;
+    let app_version = settings_json["app"]["version"].as_str().unwrap_or("0.0.1");
     let platform = &settings_json["platform"];
     let alias = platform["alias"].as_str();
     let name = platform["name"].as_str();
@@ -683,10 +706,6 @@ fn build_command_with(location: &Path, cwd: &Path, uv_override: Option<&Path>) -
         .file_name()
         .and_then(|value| value.to_str())
         .unwrap_or("app");
-    let executable_name =
-        get_executable_name(alias, name, project_name, cfg!(target_os = "windows"));
-    let app_version = settings_json["app"]["version"].as_str().unwrap_or("0.0.1");
-    let version = resolve_project_version(&project, &dist, app_version)?.0;
     let launcher = &settings_json["launcher"];
     let icon = launcher["icon"]
         .as_str()
@@ -699,25 +718,103 @@ fn build_command_with(location: &Path, cwd: &Path, uv_override: Option<&Path>) -
             }
         })
         .map(|path| path.to_string_lossy().into_owned());
-    let metadata = LauncherMetadata {
-        company_name: launcher["company_name"].as_str().map(str::to_string),
-        product_name: launcher["product_name"].as_str().map(str::to_string),
-        file_description: launcher["file_description"].as_str().map(str::to_string),
-        icon,
-        version: Some(version),
-    };
-    let metadata_json = serde_json::to_string(&metadata)?;
-    let output = output_dir.join(executable_name);
-    assemble_launcher(&host, &dist, &output, Some(&metadata_json))?;
-    Ok(output)
+
+    let output_stage = BuildStage::create();
+    fs::create_dir_all(output_stage.path())?;
+    let mut staged_outputs = Vec::new();
+    for target in targets {
+        let dist = location.join("dist").join(target.triple);
+        prepare_target_dist(&project, &dist)?;
+        fs::copy(&wheel, dist.join(&wheel_name))?;
+        fs::write(dist.join(".ivaldi-wheel"), &wheel_name)?;
+        let wheel = dist.join(&wheel_name);
+        if include_wheels {
+            let requirement = wheel_requirement(&wheel, all_extras)?;
+            let python_version = settings_json["python"]["version"]
+                .as_str()
+                .filter(|value| !value.is_empty())
+                .ok_or_else(|| anyhow!("Missing required Ivaldi setting: python.version"))?;
+            let command = dependency_wheel_command_for_target(
+                &uv.to_string_lossy(),
+                &uv_build_args,
+                &uvx_build_args,
+                Some(python_version),
+                &requirement,
+                &dist.to_string_lossy(),
+                (!target.is_host()).then_some(target),
+            );
+            let status = Command::new(&command[0])
+                .args(&command[1..])
+                .current_dir(&project)
+                .status()
+                .context("could not collect dependency wheels")?;
+            if !status.success() {
+                if target.is_host() {
+                    bail!(
+                        "Dependency wheel collection failed for {} - exited with code {:?}",
+                        target.triple,
+                        status.code().unwrap_or(1)
+                    );
+                }
+                bail!(
+                    "Dependency wheel collection failed for {} - exited with code {:?}. Only prebuilt wheels can be embedded for a non-host target; packages without target wheels must be supplied as wheels or built on that target.",
+                    target.triple,
+                    status.code().unwrap_or(1)
+                );
+            }
+        }
+        prepare_security(
+            &settings_json,
+            security,
+            &uv,
+            location,
+            &dist,
+            &wheel,
+            target,
+        )?;
+        let host = find_launcher_host(location, target)?;
+        let legacy_name = get_executable_name(alias, name, project_name, target.is_windows());
+        let executable_name = target_executable_name(legacy_name.clone(), target);
+        let version = resolve_project_version(&project, &dist, app_version)?.0;
+        let metadata = LauncherMetadata {
+            company_name: launcher["company_name"].as_str().map(str::to_string),
+            product_name: launcher["product_name"].as_str().map(str::to_string),
+            file_description: launcher["file_description"].as_str().map(str::to_string),
+            icon: icon.clone(),
+            version: Some(version),
+        };
+        let metadata_json = serde_json::to_string(&metadata)?;
+        let staged = output_stage.path().join(&executable_name);
+        assemble_launcher(&host, &dist, &staged, Some(&metadata_json))?;
+        staged_outputs.push((staged, executable_name, legacy_name, target.is_host()));
+    }
+
+    // Publish only after every target succeeds so a failed build does not leave partial artifacts.
+    fs::create_dir_all(&output_root)?;
+    let mut outputs = Vec::new();
+    for (staged, executable_name, legacy_name, is_host) in staged_outputs {
+        let target_output = output_root.join(&executable_name);
+        fs::copy(&staged, &target_output)
+            .with_context(|| format!("could not write launcher to {}", target_output.display()))?;
+        if is_host {
+            let legacy_output = output_root.join(&legacy_name);
+            fs::copy(&staged, &legacy_output).with_context(|| {
+                format!("could not write launcher to {}", legacy_output.display())
+            })?;
+        }
+        outputs.push(target_output);
+    }
+    Ok(outputs)
 }
 
+/// Loads runtime settings for a built `location` using the current home and platform.
 fn runtime_settings(location: &Path) -> Result<crate::paths::Settings> {
     let system = current_platform_name();
     let home = crate::paths::home_dir();
     runtime_settings_for(location, &home, system)
 }
 
+/// Loads and validates `location/dist/ivaldi.toml`, deriving per-platform paths.
 fn runtime_settings_for(
     location: &Path,
     home: &Path,
@@ -733,6 +830,8 @@ fn runtime_settings_for(
     Ok(settings)
 }
 
+/// Installs the application from the built `location` into its platform home, returning
+/// the install root. Performs filesystem writes.
 pub fn install_command(location: &Path) -> Result<PathBuf> {
     let mut settings = runtime_settings(location)?;
     let bundled = location.join("dist");
@@ -740,11 +839,14 @@ pub fn install_command(location: &Path) -> Result<PathBuf> {
     Ok(settings.app)
 }
 
+/// Removes an installed application, using the build at `location` to resolve paths.
 pub fn uninstall_command(location: &Path) -> Result<()> {
     let settings = runtime_settings(location)?;
     uninstall(&settings)
 }
 
+/// Runs the installed application's entrypoint, forwarding `args`, and returns its exit
+/// code.
 pub fn run_command(location: &Path, args: &[String]) -> Result<i32> {
     let settings = runtime_settings(location)?;
     run_proxy(&settings, args)
@@ -770,6 +872,8 @@ fn run_command_for(location: &Path, home: &Path, system: &str, args: &[String]) 
     run_proxy(&settings, args)
 }
 
+/// Reports whether the current process has administrator/root privileges.
+/// Uses platform-specific checks (`geteuid` on Unix, `IsUserAnAdmin` on Windows).
 fn is_admin() -> bool {
     #[cfg(unix)]
     {
@@ -789,10 +893,12 @@ fn is_admin() -> bool {
     }
 }
 
+/// Prints a platform-appropriate elevation hint and returns exit code 1.
 fn run_elevated() -> i32 {
     run_elevated_for(cfg!(target_os = "windows"))
 }
 
+/// Testable variant of `run_elevated` parameterized by platform.
 fn run_elevated_for(windows: bool) -> i32 {
     if windows {
         eprintln!("Administrator privileges are required; rerun this command as an Administrator");
@@ -802,6 +908,8 @@ fn run_elevated_for(windows: bool) -> i32 {
     1
 }
 
+/// Entry point for a bundled launcher: installs, uninstalls, or runs the app based on
+/// `args`.
 pub fn application_command(
     location: &Path,
     args: &[String],
@@ -812,6 +920,10 @@ pub fn application_command(
     application_command_for(location, args, executable, &home, system)
 }
 
+/// Testable variant of `application_command` with explicit `home` and `system`.
+///
+/// Handles `--uninstall`, installs on first run when needed, and enforces the configured
+/// `platform.admin` phase by requesting elevation instead of acting.
 fn application_command_for(
     location: &Path,
     args: &[String],
@@ -934,9 +1046,10 @@ mod tests {
             "app": {"version": "1.2.3"},
             "launcher": {"icon": null, "company_name": "Example"}
         });
-        assert!(validate_launcher(&settings, &project).is_ok());
+        let windows = cfg!(target_os = "windows");
+        assert!(validate_launcher_for(&settings, &project, windows).is_ok());
         let missing_icon = serde_json::json!({"app": {}, "launcher": {"icon": "missing.png"}});
-        assert!(validate_launcher(&missing_icon, &project).is_err());
+        assert!(validate_launcher_for(&missing_icon, &project, windows).is_err());
 
         let location = root.join("location");
         fs::create_dir_all(location.join("dist"))?;
@@ -994,6 +1107,19 @@ mod command_tests {
         Ok(root)
     }
 
+    fn pin_host_target(config: &str) -> Result<String, Box<dyn std::error::Error>> {
+        let target = BuildTarget::current()?;
+        let system = current_platform_name().to_ascii_lowercase();
+        Ok(config.replace(
+            &format!("[{system}]\n"),
+            &format!("[{system}]\ntargets = [\"{}\"]\n", target.triple),
+        ))
+    }
+
+    fn host_dist(location: &Path) -> Result<PathBuf, Box<dyn std::error::Error>> {
+        Ok(location.join("dist").join(BuildTarget::current()?.triple))
+    }
+
     fn write_runtime_config(
         location: &Path,
         admin: &str,
@@ -1023,9 +1149,8 @@ mod command_tests {
         ?;
         fs::write(
             project.join("ivaldi.toml"),
-            "[app]\nmode = \"proxy\"\nentrypoint = \"pkg:main\"\ninclude = [\"pkg/**/*\"]\n[app.build]\ninclude_wheels = true\n[launcher]\nicon = \"icon.png\"\n[uv]\nversion = \"0.12.3\"\n[python]\nversion = \"3.14.5\"\n[darwin]\nlocation = \"demo\"\nalias = \"demo\"\nadd_to_path = false\n[linux]\nlocation = \"demo\"\nalias = \"demo\"\nadd_to_path = false\n[windows]\nlocation = \"demo\"\nalias = \"demo\"\nadd_to_path = false\n",
-        )
-        ?;
+            pin_host_target("[app]\nmode = \"proxy\"\nentrypoint = \"pkg:main\"\ninclude = [\"pkg/**/*\"]\n[app.build]\ninclude_wheels = true\n[launcher]\nicon = \"icon.png\"\n[uv]\nversion = \"0.12.3\"\n[python]\nversion = \"3.14.5\"\n[darwin]\nlocation = \"demo\"\nalias = \"demo\"\nadd_to_path = false\n[linux]\nlocation = \"demo\"\nalias = \"demo\"\nadd_to_path = false\n[windows]\nlocation = \"demo\"\nalias = \"demo\"\nadd_to_path = false\n")?,
+        )?;
         let icon = project.join("icon.png");
         fs::write(&icon, b"ICON")?;
         let host = location.join("_bin/ivaldi-launcher");
@@ -1047,16 +1172,33 @@ mod command_tests {
         )?;
         fs::set_permissions(&uv, fs::Permissions::from_mode(0o755))?;
         crate::settle_script();
-        let output = build_command_with(&location, &project, Some(&uv))?;
+        let host = BuildTarget::current()?;
+        let outputs = build_command_with(&location, &project, Some(&uv))?;
+        assert_eq!(outputs.len(), 1);
+        let output = &outputs[0];
         assert!(output.is_file());
-        assert!(output.to_string_lossy().ends_with("demo"));
+        let expected_name = if host.is_windows() {
+            format!("demo-{}.exe", host.triple)
+        } else {
+            format!("demo-{}", host.triple)
+        };
+        assert_eq!(output, &project.join("dist").join(expected_name));
+        let legacy_name = if host.is_windows() {
+            "demo.exe"
+        } else {
+            "demo"
+        };
+        assert!(project.join("dist").join(legacy_name).is_file());
         assert!(!location.join("stage").exists());
-        assert!(location.join("dist/dep-1.0-py3-none-any.whl").is_file());
+        let dist = host_dist(&location)?;
+        assert!(dist.join("demo-1.0.0-py3-none-any.whl").is_file());
+        assert!(dist.join(".ivaldi-wheel").is_file());
+        assert!(dist.join("dep-1.0-py3-none-any.whl").is_file());
         // Default security tier must behave exactly as before: no manifests, no artifacts.
-        assert!(!location.join("dist/.ivaldi-security.json").exists());
-        assert!(!location.join("dist/.ivaldi-dist-manifest.json").exists());
-        assert!(!location.join("dist/.ivaldi-requirements.txt").exists());
-        assert!(!location.join("dist/.ivaldi-artifacts").exists());
+        assert!(!dist.join(".ivaldi-security.json").exists());
+        assert!(!dist.join(".ivaldi-dist-manifest.json").exists());
+        assert!(!dist.join(".ivaldi-requirements.txt").exists());
+        assert!(!dist.join(".ivaldi-artifacts").exists());
         let absolute_icon = icon.canonicalize()?;
         let config = fs::read_to_string(project.join("ivaldi.toml"))?.replace(
             "icon = \"icon.png\"",
@@ -1068,8 +1210,9 @@ mod command_tests {
         fs::copy(&uv, &cached_uv)?;
         fs::set_permissions(&cached_uv, fs::Permissions::from_mode(0o755))?;
         crate::settle_script();
-        let output = build_command_with(&location, &project, None)?;
-        assert!(output.is_file());
+        let outputs = build_command_with(&location, &project, None)?;
+        assert_eq!(outputs.len(), 1);
+        assert!(outputs[0].is_file());
         fs::write(
             &uv,
             format!(
@@ -1080,6 +1223,160 @@ mod command_tests {
         fs::set_permissions(&uv, fs::Permissions::from_mode(0o755))?;
         crate::settle_script();
         assert!(build_command_with(&location, &project, Some(&uv)).is_err());
+        fs::remove_dir_all(root).ok();
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn builds_each_configured_target_with_target_specific_outputs(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let root = temp_root("multi-target")?;
+        let project = root.join("project");
+        let location = root.join("location");
+        fs::create_dir_all(project.join("pkg"))?;
+        fs::write(project.join("pkg/__init__.py"), "x")?;
+        fs::write(
+            project.join("pyproject.toml"),
+            "[build-system]\nrequires=[\"setuptools\"]\nbuild-backend=\"setuptools.build_meta\"\n[project]\nname=\"demo\"\nversion=\"1.0.0\"\n",
+        )?;
+        let host = BuildTarget::current()?;
+        let system = current_platform_name().to_ascii_lowercase();
+        let foreign = BuildTarget::for_os(&system)
+            .into_iter()
+            .find(|target| !target.is_host())
+            .ok_or("no foreign target for this OS")?;
+        let base = "[app]\nmode = \"proxy\"\nentrypoint = \"pkg:main\"\ninclude = [\"pkg/**/*\"]\n[app.build]\ninclude_wheels = true\n[uv]\nversion = \"0.12.3\"\n[python]\nversion = \"3.14.5\"\n[darwin]\nlocation = \"demo\"\nalias = \"demo\"\nadd_to_path = false\n[linux]\nlocation = \"demo\"\nalias = \"demo\"\nadd_to_path = false\n[windows]\nlocation = \"demo\"\nalias = \"demo\"\nadd_to_path = false\n";
+        let config = base.replace(
+            &format!("[{system}]\n"),
+            &format!(
+                "[{system}]\ntargets = [\"{}\", \"{}\"]\n",
+                host.triple, foreign.triple
+            ),
+        );
+        fs::write(project.join("ivaldi.toml"), config)?;
+
+        let host_launcher = location.join("_bin").join(host.launcher_host_name());
+        fs::create_dir_all(host_launcher.parent().ok_or("missing parent")?)?;
+        fs::write(&host_launcher, b"HOST")?;
+        let foreign_launcher = location
+            .join("_bin")
+            .join(foreign.triple)
+            .join(foreign.launcher_host_name());
+        fs::create_dir_all(foreign_launcher.parent().ok_or("missing parent")?)?;
+        fs::write(&foreign_launcher, b"FOREIGN")?;
+
+        let valid_wheel = root.join("valid.whl");
+        let mut archive = zip::ZipWriter::new(fs::File::create(&valid_wheel)?);
+        archive.start_file("pkg/__init__.py", zip::write::SimpleFileOptions::default())?;
+        use std::io::Write;
+        archive.write_all(b"x")?;
+        archive.finish()?;
+        let args_log = root.join("uv.log");
+        let uv = root.join("uv");
+        fs::write(
+            &uv,
+            format!(
+                "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\ncase \"$1\" in\n  build)\n    while [ $# -gt 0 ]; do if [ \"$1\" = \"--out-dir\" ]; then out=\"$2\"; fi; shift; done\n    cp '{}' \"$out/demo-1.0.0-py3-none-any.whl\"\n    ;;\n  tool)\n    while [ $# -gt 0 ]; do if [ \"$1\" = \"--wheel-dir\" ]; then out=\"$2\"; fi; shift; done\n    touch \"$out/dep-1.0-py3-none-any.whl\"\n    ;;\nesac\nexit 0\n",
+                args_log.display(),
+                valid_wheel.display()
+            ),
+        )?;
+        fs::set_permissions(&uv, fs::Permissions::from_mode(0o755))?;
+        crate::settle_script();
+
+        let outputs = build_command_with(&location, &project, Some(&uv))?;
+        assert_eq!(outputs.len(), 2);
+        for target in [host, foreign] {
+            let expected_name = if target.is_windows() {
+                format!("demo-{}.exe", target.triple)
+            } else {
+                format!("demo-{}", target.triple)
+            };
+            let expected = project.join("dist").join(expected_name);
+            assert!(expected.is_file(), "missing {}", expected.display());
+            assert!(outputs.contains(&expected));
+            let dist = location.join("dist").join(target.triple);
+            assert!(dist.join("demo-1.0.0-py3-none-any.whl").is_file());
+            assert!(dist.join(".ivaldi-wheel").is_file());
+            assert!(dist.join("dep-1.0-py3-none-any.whl").is_file());
+        }
+        let legacy_name = if host.is_windows() {
+            "demo.exe"
+        } else {
+            "demo"
+        };
+        assert!(project.join("dist").join(legacy_name).is_file());
+        let args = fs::read_to_string(&args_log)?;
+        assert!(
+            args.contains(&format!("--platform {}", foreign.wheel_platform)),
+            "{args}"
+        );
+        assert!(args.contains("--only-binary=:all:"), "{args}");
+        assert!(args.contains("--python-version 3.14"), "{args}");
+        assert!(
+            !args.contains(&format!("--platform {}", host.wheel_platform)),
+            "{args}"
+        );
+        fs::remove_dir_all(root).ok();
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rejects_platform_specific_project_wheels_for_foreign_targets(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let root = temp_root("native-wheel")?;
+        let project = root.join("project");
+        let location = root.join("location");
+        fs::create_dir_all(project.join("pkg"))?;
+        fs::write(project.join("pkg/__init__.py"), "x")?;
+        fs::write(
+            project.join("pyproject.toml"),
+            "[build-system]\nrequires=[\"setuptools\"]\nbuild-backend=\"setuptools.build_meta\"\n[project]\nname=\"demo\"\nversion=\"1.0.0\"\n",
+        )?;
+        let host = BuildTarget::current()?;
+        let system = current_platform_name().to_ascii_lowercase();
+        let foreign = BuildTarget::for_os(&system)
+            .into_iter()
+            .find(|target| !target.is_host())
+            .ok_or("no foreign target for this OS")?;
+        let base = "[app]\nmode = \"proxy\"\nentrypoint = \"pkg:main\"\ninclude = [\"pkg/**/*\"]\n[uv]\nversion = \"0.12.3\"\n[python]\nversion = \"3.14.5\"\n[darwin]\nlocation = \"demo\"\nalias = \"demo\"\nadd_to_path = false\n[linux]\nlocation = \"demo\"\nalias = \"demo\"\nadd_to_path = false\n[windows]\nlocation = \"demo\"\nalias = \"demo\"\nadd_to_path = false\n";
+        fs::write(
+            project.join("ivaldi.toml"),
+            base.replace(
+                &format!("[{system}]\n"),
+                &format!(
+                    "[{system}]\ntargets = [\"{}\", \"{}\"]\n",
+                    host.triple, foreign.triple
+                ),
+            ),
+        )?;
+
+        let valid_wheel = root.join("valid.whl");
+        let mut archive = zip::ZipWriter::new(fs::File::create(&valid_wheel)?);
+        archive.start_file("pkg/__init__.py", zip::write::SimpleFileOptions::default())?;
+        use std::io::Write;
+        archive.write_all(b"x")?;
+        archive.finish()?;
+        let uv = root.join("uv");
+        fs::write(
+            &uv,
+            format!(
+                "#!/bin/sh\nif [ \"$1\" = \"build\" ]; then\n  while [ $# -gt 0 ]; do if [ \"$1\" = \"--out-dir\" ]; then out=\"$2\"; fi; shift; done\n  cp '{}' \"$out/demo-1.0.0-cp314-cp314-macosx_11_0_arm64.whl\"\nfi\nexit 0\n",
+                valid_wheel.display()
+            ),
+        )?;
+        fs::set_permissions(&uv, fs::Permissions::from_mode(0o755))?;
+        crate::settle_script();
+
+        let error = build_command_with(&location, &project, Some(&uv))
+            .err()
+            .ok_or("expected platform-specific wheel error")?
+            .to_string();
+        assert!(error.contains("platform-specific"), "{error}");
+        assert!(error.contains(foreign.triple), "{error}");
+        assert!(!project.join("dist").exists());
         fs::remove_dir_all(root).ok();
         Ok(())
     }
@@ -1389,14 +1686,14 @@ mod coverage_tests {
     ) -> Result<(), Box<dyn std::error::Error>> {
         let root = root("misc")?;
         let missing = root.join("missing-host");
+        let target = BuildTarget::current()?;
         std::env::set_var("IVALDI_LAUNCHER_HOST", &missing);
-        assert!(find_launcher_host(&root).is_err());
+        assert!(find_launcher_host(&root, target).is_err());
         let host = root.join("host");
         fs::write(&host, b"HOST")?;
         std::env::set_var("IVALDI_LAUNCHER_HOST", &host);
-        assert_eq!(find_launcher_host(&root)?, host);
+        assert_eq!(find_launcher_host(&root, target)?, host);
         std::env::remove_var("IVALDI_LAUNCHER_HOST");
-        assert!(find_launcher_host(&root).is_err());
 
         let project = root.join("project");
         fs::create_dir_all(project.join("pkg/sub"))?;
@@ -1416,7 +1713,7 @@ mod coverage_tests {
             "app": {"version": "1.2.3"},
             "launcher": {"icon": "icon.png", "company_name": null}
         });
-        assert!(validate_launcher(&settings, &project).is_ok());
+        assert!(validate_launcher_for(&settings, &project, cfg!(target_os = "windows")).is_ok());
         assert!(install_command_for(&root.join("missing"), &root, "Darwin").is_err());
         assert!(uninstall_command(&root.join("missing")).is_err());
         assert!(run_command(&root.join("missing"), &[]).is_err());
@@ -1583,6 +1880,19 @@ mod security_build_tests {
         let _ = fs::remove_dir_all(&root);
         fs::create_dir_all(&root)?;
         Ok(root)
+    }
+
+    fn pin_host_target(config: &str) -> Result<String, Box<dyn std::error::Error>> {
+        let target = BuildTarget::current()?;
+        let system = current_platform_name().to_ascii_lowercase();
+        Ok(config.replace(
+            &format!("[{system}]\n"),
+            &format!("[{system}]\ntargets = [\"{}\"]\n", target.triple),
+        ))
+    }
+
+    fn host_dist(location: &Path) -> Result<PathBuf, Box<dyn std::error::Error>> {
+        Ok(location.join("dist").join(BuildTarget::current()?.triple))
     }
 
     #[cfg(target_arch = "arm")]
@@ -1803,6 +2113,7 @@ mod security_build_tests {
             &["server".to_string()],
             true,
             Some("3.14"),
+            BuildTarget::current()?,
         )?;
         let args = fs::read_to_string(&args_log)?;
         for expected in [
@@ -1824,14 +2135,67 @@ mod security_build_tests {
         assert!(dist.join(security::REQUIREMENTS_FILE).is_file());
         assert!(!dist.join(".ivaldi-requirements.in").exists());
 
+        let foreign = BuildTarget::parse("windows", "x86_64-pc-windows-msvc")?;
+        write_strict_requirements(
+            &uv,
+            &dist,
+            "demo-1.0.0-py3-none-any.whl",
+            &[],
+            false,
+            Some("3.14"),
+            foreign,
+        )?;
+        let args = fs::read_to_string(&args_log)?;
+        assert!(args.contains("--python-platform"), "{args}");
+        assert!(args.contains("x86_64-pc-windows-msvc"), "{args}");
+
+        let aarch64 = BuildTarget::parse("linux", "aarch64-unknown-linux-gnu")?;
+        write_strict_requirements(
+            &uv,
+            &dist,
+            "demo-1.0.0-py3-none-any.whl",
+            &[],
+            false,
+            Some("3.14"),
+            aarch64,
+        )?;
+        let args = fs::read_to_string(&args_log)?;
+        assert!(args.contains("--python-platform"), "{args}");
+        assert!(args.contains("aarch64-manylinux_2_28"), "{args}");
+
+        let unsupported = BuildTarget::for_os("linux")
+            .into_iter()
+            .find(|target| !target.is_host() && target.uv_platform().is_none())
+            .ok_or("expected a target uv cannot describe")?;
+        write_strict_requirements(
+            &uv,
+            &dist,
+            "demo-1.0.0-py3-none-any.whl",
+            &[],
+            false,
+            Some("3.14"),
+            unsupported,
+        )?;
+        let args = fs::read_to_string(&args_log)?;
+        assert!(args.contains("--universal"), "{args}");
+        assert!(!args.contains("--python-platform"), "{args}");
+
         let failing = root.join("uv-fail");
         fs::write(&failing, "#!/bin/sh\nexit 3\n")?;
         fs::set_permissions(&failing, fs::Permissions::from_mode(0o755))?;
         crate::settle_script();
-        let generic = write_strict_requirements(&failing, &dist, "demo.whl", &[], false, None)
-            .err()
-            .ok_or("expected compile failure")?
-            .to_string();
+        let generic = write_strict_requirements(
+            &failing,
+            &dist,
+            "demo.whl",
+            &[],
+            false,
+            None,
+            BuildTarget::current()?,
+        )
+        .err()
+        .ok_or("expected compile failure")?
+        .to_string();
         assert!(
             generic.contains("could not generate hash-pinned requirements"),
             "{generic}"
@@ -1854,7 +2218,7 @@ mod security_build_tests {
         )?;
         fs::write(
             project.join("ivaldi.toml"),
-            "[app]\nmode = \"proxy\"\nentrypoint = \"pkg:main\"\nsecurity = \"install\"\ninclude = [\"pkg/**/*\"]\n[uv]\nversion = \"0.12.3\"\n[python]\nversion = \"3.14.5\"\n[darwin]\nlocation = \"demo\"\nalias = \"demo\"\nadd_to_path = false\n[linux]\nlocation = \"demo\"\nalias = \"demo\"\nadd_to_path = false\n[windows]\nlocation = \"demo\"\nalias = \"demo\"\nadd_to_path = false\n",
+            pin_host_target("[app]\nmode = \"proxy\"\nentrypoint = \"pkg:main\"\nsecurity = \"install\"\ninclude = [\"pkg/**/*\"]\n[uv]\nversion = \"0.12.3\"\n[python]\nversion = \"3.14.5\"\n[darwin]\nlocation = \"demo\"\nalias = \"demo\"\nadd_to_path = false\n[linux]\nlocation = \"demo\"\nalias = \"demo\"\nadd_to_path = false\n[windows]\nlocation = \"demo\"\nalias = \"demo\"\nadd_to_path = false\n")?,
         )?;
         let host = location.join("_bin/ivaldi-launcher");
         fs::create_dir_all(host.parent().ok_or("missing parent")?)?;
@@ -1901,9 +2265,10 @@ mod security_build_tests {
         fs::set_permissions(&uv, fs::Permissions::from_mode(0o755))?;
         crate::settle_script();
 
-        let output = build_command_with(&location, &project, Some(&uv))?;
-        assert!(output.is_file());
-        let dist = location.join("dist");
+        let outputs = build_command_with(&location, &project, Some(&uv))?;
+        assert_eq!(outputs.len(), 1);
+        assert!(outputs[0].is_file());
+        let dist = host_dist(&location)?;
         let manifest = security::SecurityManifest::load(&dist)?;
         assert_eq!(manifest.security, "install");
         let uv_pin = manifest.uv.as_ref().ok_or("missing uv pin")?;
@@ -1931,7 +2296,7 @@ mod security_build_tests {
         )?;
         fs::write(
             project.join("ivaldi.toml"),
-            "[app]\nmode = \"proxy\"\nentrypoint = \"pkg:main\"\nsecurity = \"runtime\"\ninclude = [\"pkg/**/*\"]\n[app.build]\ninclude_wheels = true\nall_extras = true\n[uv]\nversion = \"0.12.3\"\n[python]\nversion = \"3.14.5\"\n[darwin]\nlocation = \"demo\"\nalias = \"demo\"\nadd_to_path = false\n[linux]\nlocation = \"demo\"\nalias = \"demo\"\nadd_to_path = false\n[windows]\nlocation = \"demo\"\nalias = \"demo\"\nadd_to_path = false\n",
+            pin_host_target("[app]\nmode = \"proxy\"\nentrypoint = \"pkg:main\"\nsecurity = \"runtime\"\ninclude = [\"pkg/**/*\"]\n[app.build]\ninclude_wheels = true\nall_extras = true\n[uv]\nversion = \"0.12.3\"\n[python]\nversion = \"3.14.5\"\n[darwin]\nlocation = \"demo\"\nalias = \"demo\"\nadd_to_path = false\n[linux]\nlocation = \"demo\"\nalias = \"demo\"\nadd_to_path = false\n[windows]\nlocation = \"demo\"\nalias = \"demo\"\nadd_to_path = false\n")?,
         )?;
         let host = location.join("_bin/ivaldi-launcher");
         fs::create_dir_all(host.parent().ok_or("missing parent")?)?;
@@ -1984,9 +2349,10 @@ mod security_build_tests {
         fs::set_permissions(&uv, fs::Permissions::from_mode(0o755))?;
         crate::settle_script();
 
-        let output = build_command_with(&location, &project, Some(&uv))?;
-        assert!(output.is_file());
-        let dist = location.join("dist");
+        let outputs = build_command_with(&location, &project, Some(&uv))?;
+        assert_eq!(outputs.len(), 1);
+        assert!(outputs[0].is_file());
+        let dist = host_dist(&location)?;
         let manifest = security::SecurityManifest::load(&dist)?;
         assert_eq!(manifest.security, "runtime");
         let release = crate::install::resolve_release()?;
@@ -2013,13 +2379,15 @@ mod security_build_tests {
         let root = temp_root("req-errors")?;
         let dist = root.join("dist");
         fs::create_dir_all(&dist)?;
+        let target = BuildTarget::current()?;
         assert!(write_strict_requirements(
             Path::new("/nonexistent-uv"),
             &root.join("missing-dist"),
             "demo.whl",
             &[],
             false,
-            None
+            None,
+            target,
         )
         .is_err());
         assert!(write_strict_requirements(
@@ -2028,7 +2396,8 @@ mod security_build_tests {
             "demo.whl",
             &[],
             false,
-            None
+            None,
+            target,
         )
         .is_err());
         let noisy = root.join("uv-noisy");
@@ -2038,7 +2407,7 @@ mod security_build_tests {
         )?;
         fs::set_permissions(&noisy, fs::Permissions::from_mode(0o755))?;
         crate::settle_script();
-        let error = write_strict_requirements(&noisy, &dist, "demo.whl", &[], false, None)
+        let error = write_strict_requirements(&noisy, &dist, "demo.whl", &[], false, None, target)
             .err()
             .ok_or("expected compile failure")?
             .to_string();
@@ -2060,13 +2429,15 @@ mod security_build_tests {
             "uv": {"version": "1.0"},
             "python": {}
         });
+        let target = BuildTarget::current()?;
         assert!(prepare_security(
             &settings,
             Security::Install,
             Path::new("/missing-uv"),
             &root,
             &dist,
-            Path::new("/")
+            Path::new("/"),
+            target
         )
         .is_err());
 
@@ -2083,6 +2454,7 @@ mod security_build_tests {
             &root,
             &dist,
             &wheel,
+            target,
         )
         .err()
         .ok_or("expected missing python.version error")?

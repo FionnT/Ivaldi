@@ -7,6 +7,8 @@ pub struct SudoUser {
     pub home: PathBuf,
 }
 
+/// The invoking user when running under `sudo`, derived from `SUDO_UID`/`SUDO_GID`; `None` when
+/// not root or the variables are missing.
 #[cfg(unix)]
 pub fn sudo_user() -> Option<SudoUser> {
     // SAFETY: geteuid has no preconditions.
@@ -17,6 +19,8 @@ pub fn sudo_user() -> Option<SudoUser> {
     )
 }
 
+/// Testable core of [`sudo_user`]: returns the invoking user only when `euid` is 0, the IDs parse
+/// and are non-root, and the user's home directory can be resolved.
 #[cfg(unix)]
 fn sudo_user_for(euid: u32, sudo_uid: Option<&str>, sudo_gid: Option<&str>) -> Option<SudoUser> {
     if euid != 0 {
@@ -36,6 +40,8 @@ pub fn sudo_user() -> Option<SudoUser> {
     None
 }
 
+/// Best-effort home directory for the current user: the sudo user's home when elevated, otherwise
+/// `dirs::home_dir`, falling back to the current directory.
 pub fn user_home() -> PathBuf {
     sudo_user()
         .map(|user| user.home)
@@ -43,6 +49,7 @@ pub fn user_home() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("."))
 }
 
+/// Look up the home directory for `uid` via `getpwuid_r`; `None` when the lookup fails.
 #[cfg(unix)]
 fn passwd_home(uid: u32) -> Option<PathBuf> {
     let mut buffer = vec![0u8; 4096];
@@ -67,6 +74,8 @@ fn passwd_home(uid: u32) -> Option<PathBuf> {
     Some(PathBuf::from(std::ffi::OsStr::from_bytes(cstr.to_bytes())))
 }
 
+/// Change ownership of `path` without following a final symlink (`lchown`), rejecting paths that
+/// contain a NUL byte.
 #[cfg(unix)]
 fn chown_no_follow(path: &Path, uid: u32, gid: u32) -> std::io::Result<()> {
     use std::os::unix::ffi::OsStrExt;
@@ -81,6 +90,8 @@ fn chown_no_follow(path: &Path, uid: u32, gid: u32) -> std::io::Result<()> {
     }
 }
 
+/// Recursively hand ownership of `path` and its contents back to `user`, chowning children before
+/// their parents and ignoring individual failures.
 #[cfg(unix)]
 fn restore_ownership_with(user: &SudoUser, path: &Path) {
     if !path.exists() && path.symlink_metadata().is_err() {
@@ -109,6 +120,7 @@ fn restore_ownership_with(user: &SudoUser, path: &Path) {
 #[cfg(not(unix))]
 fn restore_ownership_with(_user: &SudoUser, _path: &Path) {}
 
+/// Restore ownership of `path` to the invoking sudo user, if running under `sudo`.
 pub fn restore_sudo_ownership(path: &Path) {
     restore_sudo_ownership_for(sudo_user(), path);
 }
@@ -119,6 +131,8 @@ fn restore_sudo_ownership_for(user: Option<SudoUser>, path: &Path) {
     }
 }
 
+/// Walk each path's ancestors up to (but not including) `user`'s home and give any root-owned
+/// entries back to `user`.
 #[cfg(unix)]
 fn claim_root_owned_with(user: &SudoUser, paths: &[&Path]) {
     use std::os::unix::fs::MetadataExt;
@@ -144,6 +158,8 @@ fn claim_root_owned_with(user: &SudoUser, paths: &[&Path]) {
 #[cfg(not(unix))]
 fn claim_root_owned_with(_user: &SudoUser, _paths: &[&Path]) {}
 
+/// Re-own root-owned ancestors of `paths` under the invoking user's home when running under
+/// `sudo`, so files created as root remain writable by the user.
 pub fn claim_root_owned(paths: &[&Path]) {
     claim_root_owned_for(sudo_user(), paths);
 }

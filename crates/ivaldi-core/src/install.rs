@@ -12,6 +12,10 @@ use crate::security::{self, SecurityManifest, REQUIREMENTS_FILE};
 const UV_INSTALL_MARKER: &str = ".ivaldi-installed";
 const WHEEL_MANIFEST: &str = ".ivaldi-wheel";
 
+/// Report whether the app is installed.
+///
+/// When a bundled wheel manifest exists the recorded wheel name is compared against the marker,
+/// so a mismatched payload counts as not installed.
 pub fn is_installed(settings: &Settings) -> bool {
     let marker = settings.app.join(UV_INSTALL_MARKER);
     if !marker.is_file() {
@@ -26,6 +30,10 @@ pub fn is_installed(settings: &Settings) -> bool {
     true
 }
 
+/// Install the app and then transfer ownership of the install tree to the invoking (sudo) user.
+///
+/// Runs [`install_all`] first and always attempts the ownership fixes afterwards so a failed
+/// install still restores ownership of any directories it created.
 pub fn install_with_ownership(
     settings: &mut Settings,
     bundled_dist: &Path,
@@ -39,6 +47,8 @@ pub fn install_with_ownership(
     result
 }
 
+/// Perform the full install sequence: create and harden directories, install UV, Python and the
+/// project, install the alias, mark the install, and run security verification for runtime tiers.
 pub fn install_all(
     settings: &mut Settings,
     bundled_dist: &Path,
@@ -75,6 +85,8 @@ fn harden_install_directories(settings: &Settings) -> Result<()> {
     Ok(())
 }
 
+/// Return an absolute form of `path`, falling back to the path unchanged when the current
+/// directory cannot be determined.
 fn absolute_path(path: &Path) -> PathBuf {
     if path.is_absolute() {
         path.to_path_buf()
@@ -85,6 +97,10 @@ fn absolute_path(path: &Path) -> PathBuf {
     }
 }
 
+/// Install UV into the app and bin directories after validating `uv.install_args`.
+///
+/// Hardened tiers install the pinned artifact from the security manifest; other tiers download
+/// and verify the published release.
 pub fn install_uv(settings: &Settings) -> Result<()> {
     security::validate_security_args(
         settings.config.security,
@@ -181,6 +197,10 @@ pub(crate) fn executable_suffix() -> &'static str {
     ""
 }
 
+/// Download and extract UV for the current platform into `bin_dir`.
+///
+/// Uses the network to resolve the release and its published `.sha256` sidecar, checksum-verifying
+/// the archive when one is available. Returns the installed `uv` and `uvx` executable paths.
 pub fn install_uv_into(
     app_dir: &Path,
     bin_dir: &Path,
@@ -208,10 +228,18 @@ pub fn install_uv_into(
     Ok((uv, uvx))
 }
 
+/// Resolve the UV release archive name for the current platform.
 pub fn resolve_release() -> Result<String> {
     resolve_release_for(std::env::consts::OS, std::env::consts::ARCH, is_musl())
 }
 
+/// Resolve the UV release archive name for an explicit [`crate::target::BuildTarget`].
+pub fn resolve_release_for_target(target: &crate::target::BuildTarget) -> Result<String> {
+    resolve_release_for(target.uv_os_name(), target.arch, target.is_musl())
+}
+
+/// Map an OS/arch pair (plus a musl flag) to its UV release archive name, erroring on unsupported
+/// combinations.
 fn resolve_release_for(os: &str, arch: &str, musl: bool) -> Result<String> {
     let artifact = match (os, arch) {
         ("macos", "aarch64") => "uv-aarch64-apple-darwin.tar.gz",
@@ -255,6 +283,7 @@ fn resolve_release_for(os: &str, arch: &str, musl: bool) -> Result<String> {
     Ok(artifact.to_string())
 }
 
+/// Detect a musl libc target via the Alpine release file or `ldd --version` output.
 pub(crate) fn is_musl() -> bool {
     Path::new("/etc/alpine-release").exists()
         || ldd_reports_musl(
@@ -273,6 +302,10 @@ fn ldd_reports_musl(output: Option<std::process::Output>) -> bool {
     })
 }
 
+/// Fetch the published SHA-256 sidecar for a UV artifact.
+///
+/// Returns `None` when the sidecar is absent (HTTP 404), and errors on any other failure or when
+/// the body is not a 64-character hex checksum.
 fn fetch_expected_checksum(url: &str) -> Result<Option<String>> {
     match ureq::get(url).call() {
         Ok(response) => {
@@ -291,6 +324,7 @@ fn fetch_expected_checksum(url: &str) -> Result<Option<String>> {
     }
 }
 
+/// Download `url` into `directory`, retrying once after a short delay on failure.
 fn download_with_retries(
     url: &str,
     directory: &Path,
@@ -311,6 +345,8 @@ fn download_with_retries(
     Err(last_error.unwrap_or_else(|| anyhow!("Download failed: {url}")))
 }
 
+/// Stream `url` into a temporary file in `directory`, verifying the reported content length and,
+/// when provided, the SHA-256 checksum. The temporary file is deleted on any validation failure.
 fn download_file(url: &str, directory: &Path, expected_checksum: Option<&str>) -> Result<PathBuf> {
     let temporary = directory.join(format!(".uv-download-{}", std::process::id()));
     let response = ureq::get(url)
@@ -356,6 +392,8 @@ fn download_file(url: &str, directory: &Path, expected_checksum: Option<&str>) -
     Ok(temporary)
 }
 
+/// Extract a UV `.tar.gz`/`.tgz` or `.zip` archive into `destination`, stripping the archive's
+/// top-level directory and preserving unix permission bits. Errors on an unsupported format.
 fn extract_uv_archive(archive: &Path, destination: &Path) -> Result<()> {
     fs::create_dir_all(destination)?;
     let name = archive
@@ -400,6 +438,10 @@ fn extract_uv_archive(archive: &Path, destination: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Strip the leading path component from an archive entry.
+///
+/// Returns the single remaining component, or `None` when the entry is empty or leaves a nested
+/// remainder.
 fn strip_archive_root(path: &Path) -> Option<PathBuf> {
     let components: Vec<_> = path.components().collect();
     match components.len() {
@@ -416,6 +458,8 @@ fn strip_archive_root(path: &Path) -> Option<PathBuf> {
     }
 }
 
+/// Build the environment for spawning `uv`: ambient variables with virtualenv/conda overrides
+/// removed (and TLS variables removed for hardened tiers), plus managed-Python settings.
 fn uv_environment(settings: &Settings) -> Vec<(String, String)> {
     let mut env = Vec::new();
     for (key, value) in std::env::vars() {
@@ -443,6 +487,10 @@ fn uv_environment(settings: &Settings) -> Vec<(String, String)> {
     env
 }
 
+/// Install the configured Python with `uv`, then create the venv from the managed interpreter.
+///
+/// Validates `python.install_args` and rejects an interpreter that `uv` resolves outside the
+/// managed install directory. Executes `uv` processes; hardened tiers use [`install_python_pinned`].
 pub fn install_python(settings: &mut Settings) -> Result<()> {
     security::validate_security_args(
         settings.config.security,
@@ -712,6 +760,8 @@ fn locate_extracted_python(destination: &Path) -> Result<PathBuf> {
     locate_extracted_python_for(destination, cfg!(target_os = "windows"))
 }
 
+/// Locate the interpreter inside an extracted python-build-standalone directory, erroring when the
+/// expected executable is missing.
 fn locate_extracted_python_for(destination: &Path, windows: bool) -> Result<PathBuf> {
     let candidate = if windows {
         destination.join("python.exe")
@@ -732,6 +782,10 @@ fn locate_extracted_python_for(destination: &Path, windows: bool) -> Result<Path
     Ok(candidate)
 }
 
+/// Resolve the project wheel to install from `dist`.
+///
+/// Uses the `.ivaldi-wheel` manifest when present (rejecting path-like names); otherwise expects
+/// exactly one `.whl` file and errors otherwise.
 fn handle_wheel(settings: &Settings) -> Result<PathBuf> {
     let manifest = settings.dist.join(WHEEL_MANIFEST);
     if manifest.is_file() {
@@ -765,6 +819,7 @@ fn handle_wheel(settings: &Settings) -> Result<PathBuf> {
     }
 }
 
+/// Read the `Provides-Extra` values from the wheel's `dist-info` metadata, sorted and deduped.
 pub fn wheel_extras(wheel: &Path) -> Result<Vec<String>> {
     let file = File::open(wheel)?;
     let mut zip = zip::ZipArchive::new(file)?;
@@ -790,6 +845,10 @@ pub fn wheel_extras(wheel: &Path) -> Result<Vec<String>> {
     Ok(extras)
 }
 
+/// Install the project wheel into the venv with `uv pip`, optionally appending every wheel extra.
+///
+/// Validates `uv.install_args`; `include_wheels` forces an offline install from `dist`, and
+/// runtime tiers delegate to [`install_project_strict`]. Executes the `uv` process.
 pub fn install_project(settings: &Settings) -> Result<()> {
     security::validate_security_args(
         settings.config.security,
@@ -905,6 +964,8 @@ fn install_project_strict(settings: &Settings) -> Result<()> {
     Ok(())
 }
 
+/// Write the `.ivaldi-installed` marker recording the installed wheel name, taken from the dist
+/// wheel manifest; errors when that manifest is absent.
 pub fn mark_installed(settings: &Settings) -> Result<()> {
     let manifest = settings.dist.join(WHEEL_MANIFEST);
     if !manifest.is_file() {
@@ -915,10 +976,13 @@ pub fn mark_installed(settings: &Settings) -> Result<()> {
     Ok(())
 }
 
+/// Resolve the platform command name for `alias`, applying the Windows `.exe` suffix.
 fn command_name(alias: &str) -> Result<String> {
     command_name_for(alias, cfg!(target_os = "windows"))
 }
 
+/// Validate `alias` as a bare command name (rejecting empty, `.`/`..` and path separators) and
+/// apply the Windows `.exe` suffix.
 fn command_name_for(alias: &str, windows: bool) -> Result<String> {
     if alias.is_empty()
         || alias == "."
@@ -934,6 +998,11 @@ fn command_name_for(alias: &str, windows: bool) -> Result<String> {
     Ok(alias.to_string())
 }
 
+/// Copy the launcher executable into the exec directory under the configured alias and, on unix,
+/// install the shell alias and PATH entry.
+///
+/// Returns `None` when `platform.add_to_path` is disabled or no executable is provided. On unix
+/// this edits the user's shell config files and claims root ownership of the created paths.
 pub fn install_alias(settings: &Settings, executable: Option<&Path>) -> Result<Option<PathBuf>> {
     if !settings.config.platform.add_to_path {
         return Ok(None);
@@ -996,11 +1065,13 @@ pub fn install_alias(settings: &Settings, executable: Option<&Path>) -> Result<O
     Ok(Some(destination))
 }
 
+/// Resolve the shell config file and syntax for the current shell on unix.
 #[cfg(unix)]
 fn shell_config_in(home: &Path, shell: &str) -> (PathBuf, &'static str) {
     shell_config_for(home, shell, cfg!(target_os = "macos"))
 }
 
+/// Map a shell name to its config file and syntax, defaulting to `~/.profile` (posix).
 #[cfg(unix)]
 fn shell_config_for(home: &Path, shell: &str, macos: bool) -> (PathBuf, &'static str) {
     let name = Path::new(shell)
@@ -1022,11 +1093,14 @@ fn shell_config_for(home: &Path, shell: &str, macos: bool) -> (PathBuf, &'static
     }
 }
 
+/// Quote a value for safe embedding in a posix shell config by wrapping it in single quotes and
+/// escaping embedded single quotes.
 #[cfg(unix)]
 fn shell_quote(value: &str) -> String {
     format!("'{}'", value.replace('\'', "'\\''"))
 }
 
+/// Canonicalize a shell config path, falling back to the original when it does not yet exist.
 #[cfg(unix)]
 fn resolve_config_path(config: &Path) -> PathBuf {
     config
@@ -1034,6 +1108,8 @@ fn resolve_config_path(config: &Path) -> PathBuf {
         .unwrap_or_else(|_| config.to_path_buf())
 }
 
+/// Atomically replace `config` with `content` via a temporary file, preserving existing
+/// permissions and removing the temporary file on failure.
 #[cfg(unix)]
 fn write_config_atomic(config: &Path, content: &str) -> Result<()> {
     let parent = config.parent().unwrap_or_else(|| Path::new("."));
@@ -1057,6 +1133,8 @@ fn write_config_atomic(config: &Path, content: &str) -> Result<()> {
     Ok(())
 }
 
+/// Insert or replace an ivaldi-managed block delimited by `start_marker`/`end_marker` in the shell
+/// config, appending it when absent, then write the file atomically.
 #[cfg(unix)]
 fn upsert_managed_block(
     config: &Path,
@@ -1092,6 +1170,7 @@ fn upsert_managed_block(
     write_config_atomic(&config, &content)
 }
 
+/// Install a shell `alias` line pointing at `source` as a managed block in the shell config.
 #[cfg(unix)]
 fn install_shell_alias(alias: &str, source: &Path, config: &Path, syntax: &str) -> Result<()> {
     let quoted = shell_quote(&source.to_string_lossy());
@@ -1110,6 +1189,7 @@ fn install_shell_alias(alias: &str, source: &Path, config: &Path, syntax: &str) 
     )
 }
 
+/// Ensure `directory` is on `PATH` by upserting a managed block in the shell config.
 #[cfg(unix)]
 fn install_shell_path(directory: &Path, config: &Path, syntax: &str) -> Result<()> {
     let quoted = shell_quote(&directory.to_string_lossy());
@@ -1128,6 +1208,7 @@ fn install_shell_path(directory: &Path, config: &Path, syntax: &str) -> Result<(
     )
 }
 
+/// Remove the app directory, the installed command and, on unix, the managed shell alias.
 pub fn uninstall(settings: &Settings) -> Result<()> {
     if settings.app.is_symlink() || settings.app.is_file() {
         fs::remove_file(&settings.app).ok();
@@ -1147,10 +1228,12 @@ pub fn uninstall(settings: &Settings) -> Result<()> {
     Ok(())
 }
 
+/// Remove the installed command, tolerating a Windows failure to delete a running executable.
 fn remove_command(destination: &Path) -> Result<()> {
     remove_command_for(destination, cfg!(target_os = "windows"))
 }
 
+/// Delete `destination` if present, ignoring deletion errors on Windows.
 fn remove_command_for(destination: &Path, windows: bool) -> Result<()> {
     if destination.exists() {
         match fs::remove_file(destination) {
@@ -1164,6 +1247,7 @@ fn remove_command_for(destination: &Path, windows: bool) -> Result<()> {
     Ok(())
 }
 
+/// Remove every ivaldi-managed alias block for `alias` from the user's shell config files.
 #[cfg(unix)]
 fn remove_shell_alias_in(home: &Path, alias: &str) -> Result<()> {
     let configs = [
@@ -1199,6 +1283,7 @@ fn remove_shell_alias_in(home: &Path, alias: &str) -> Result<()> {
     Ok(())
 }
 
+/// No-op on platforms without shell config files.
 #[cfg(not(unix))]
 fn remove_shell_alias_in(_home: &Path, _alias: &str) -> Result<()> {
     Ok(())

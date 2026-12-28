@@ -5,6 +5,9 @@ use std::process::ExitCode;
 use ivaldi_core::paths::Settings;
 use ivaldi_core::{config, install, paths, payload, run};
 
+/// Reports whether the process is running with elevated privileges.
+///
+/// Checks the effective UID on unix and `IsUserAnAdmin` on Windows; returns `false` elsewhere.
 fn is_admin() -> bool {
     #[cfg(unix)]
     {
@@ -24,6 +27,7 @@ fn is_admin() -> bool {
     }
 }
 
+/// Prints a platform-specific "rerun elevated" message to stderr and returns exit code 1.
 fn run_elevated() -> i32 {
     if cfg!(target_os = "windows") {
         eprintln!("Administrator privileges are required; rerun this command as an Administrator");
@@ -33,6 +37,9 @@ fn run_elevated() -> i32 {
     1
 }
 
+/// Loads the config and derives runtime settings rooted at `extracted_root`.
+///
+/// Overrides the resolved location with `extracted_root` and points `dist` at its `dist` subdirectory.
 fn load_runtime_settings(config_file: &Path, extracted_root: &Path) -> Result<Settings> {
     let config = config::load_config(config_file)?;
     let mut settings = paths::set_platform_home(config)?;
@@ -41,12 +48,17 @@ fn load_runtime_settings(config_file: &Path, extracted_root: &Path) -> Result<Se
     Ok(settings)
 }
 
+/// Runs the launcher using the current executable path and command-line arguments.
 fn application() -> Result<i32> {
     let executable = std::env::current_exe().context("could not determine launcher path")?;
     let arguments: Vec<String> = std::env::args().skip(1).collect();
     run_application(&executable, &arguments)
 }
 
+/// Extracts the bundled payload and dispatches the launcher's behavior.
+///
+/// Handles `--uninstall`, installs the runtime when needed (respecting admin gates), and finally
+/// runs the application, returning the resulting exit code.
 fn run_application(executable: &Path, arguments: &[String]) -> Result<i32> {
     let extracted_root = payload::extract_payload(executable)?;
     let config_file = extracted_root.join("dist").join("ivaldi.toml");
@@ -85,6 +97,9 @@ fn run_application(executable: &Path, arguments: &[String]) -> Result<i32> {
     run::run(&settings, arguments, executable)
 }
 
+/// Converts a run result into an [`ExitCode`], clamping success codes to `0..=255`.
+///
+/// On error, prints `Error: {error:#}` to stderr and returns exit code 1.
 fn exit_code(result: Result<i32>) -> ExitCode {
     match result {
         Ok(code) => ExitCode::from(code.clamp(0, 255) as u8),
@@ -95,6 +110,7 @@ fn exit_code(result: Result<i32>) -> ExitCode {
     }
 }
 
+/// Launcher entry point: runs the application and maps its result to a process exit code.
 fn main() -> ExitCode {
     exit_code(application())
 }

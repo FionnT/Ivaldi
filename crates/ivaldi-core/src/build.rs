@@ -2,6 +2,10 @@ use anyhow::{Context, Result};
 use std::fs;
 use std::path::Path;
 
+use crate::target::BuildTarget;
+
+/// Resets `stage` and `dist` (deleting existing contents) and copies the project's
+/// `ivaldi.toml` into `dist`. Errors if the config is missing.
 pub fn prepare_build(project: &Path, stage: &Path, dist: &Path) -> Result<()> {
     for directory in [stage, dist] {
         if directory.exists() {
@@ -16,6 +20,8 @@ pub fn prepare_build(project: &Path, stage: &Path, dist: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Returns the sorted optional-dependency names from the staged `pyproject.toml`.
+/// Returns an empty list unless `all_extras` is set.
 pub fn get_configured_extras(stage: &Path, all_extras: bool) -> Result<Vec<String>> {
     if !all_extras {
         return Ok(Vec::new());
@@ -33,6 +39,8 @@ pub fn get_configured_extras(stage: &Path, all_extras: bool) -> Result<Vec<Strin
     Ok(extras)
 }
 
+/// Chooses the executable name: `alias`, then `name`, then `project_name`, appending
+/// `.exe` on Windows when absent.
 pub fn get_executable_name(
     alias: Option<&str>,
     name: Option<&str>,
@@ -50,6 +58,7 @@ pub fn get_executable_name(
     result
 }
 
+/// Builds the `uv` command that collects dependency wheels for the host platform.
 pub fn dependency_wheel_command(
     uv: &str,
     uv_build_args: &[String],
@@ -57,6 +66,30 @@ pub fn dependency_wheel_command(
     python_version: Option<&str>,
     requirement: &str,
     dist: &str,
+) -> Vec<String> {
+    dependency_wheel_command_for_target(
+        uv,
+        uv_build_args,
+        uvx_build_args,
+        python_version,
+        requirement,
+        dist,
+        None,
+    )
+}
+
+/// Builds the `uv`/`pip wheel` command that collects dependency wheels.
+///
+/// When `target` is set, emits cross-platform `--platform`, `--python-version`, `--abi`,
+/// and `--only-binary=:all:` flags for that target.
+pub fn dependency_wheel_command_for_target(
+    uv: &str,
+    uv_build_args: &[String],
+    uvx_build_args: &[String],
+    python_version: Option<&str>,
+    requirement: &str,
+    dist: &str,
+    target: Option<&BuildTarget>,
 ) -> Vec<String> {
     let mut command = vec![uv.to_string()];
     command.extend(uv_build_args.iter().cloned());
@@ -72,12 +105,43 @@ pub fn dependency_wheel_command(
         "pip".to_string(),
         "wheel".to_string(),
         requirement.to_string(),
-        "--wheel-dir".to_string(),
-        dist.to_string(),
     ]);
+    if let Some(target) = target {
+        let requested = python_version
+            .unwrap_or_default()
+            .trim()
+            .trim_start_matches('v');
+        let (base, free_threaded) = match requested.strip_suffix('t') {
+            Some(base) => (base, true),
+            None => (requested, false),
+        };
+        let version = base.split('.').take(2).collect::<Vec<_>>().join(".");
+        let mut abi = format!("cp{}", version.replace('.', ""));
+        if free_threaded {
+            abi.push('t');
+        }
+        for platform in target.pip_platforms() {
+            command.push("--platform".to_string());
+            command.push(platform);
+        }
+        command.extend([
+            "--python-version".to_string(),
+            version,
+            "--implementation".to_string(),
+            "cp".to_string(),
+            "--abi".to_string(),
+            abi,
+            "--only-binary=:all:".to_string(),
+        ]);
+    }
+    command.extend(["--wheel-dir".to_string(), dist.to_string()]);
     command
 }
 
+/// Returns the canonicalized wheel path as a requirement string.
+///
+/// With `all_extras`, reads the wheel metadata and appends its `Provides-Extra` names;
+/// errors when the wheel has no single identifiable metadata.
 pub fn wheel_requirement(wheel: &Path, all_extras: bool) -> Result<String> {
     let resolved = wheel.canonicalize().unwrap_or_else(|_| wheel.to_path_buf());
     let mut requirement = resolved.to_string_lossy().into_owned();
@@ -121,6 +185,7 @@ pub fn wheel_requirement(wheel: &Path, all_extras: bool) -> Result<String> {
     Ok(requirement)
 }
 
+/// Errors unless the wheel contains at least one non-`.dist-info` package file.
 pub fn validate_wheel_contents(wheel: &Path) -> Result<()> {
     let file = fs::File::open(wheel)?;
     let mut archive = zip::ZipArchive::new(file)?;
@@ -148,6 +213,10 @@ pub fn validate_wheel_contents(wheel: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Builds the project wheel into `dist` via `uv build` (external process).
+///
+/// Returns the wheel filename, writes a `.ivaldi-wheel` marker, and errors if the build
+/// fails or produces no wheel.
 pub fn build_project_wheel(uv: &Path, stage: &Path, dist: &Path) -> Result<String> {
     fs::create_dir_all(dist)?;
     let output = std::process::Command::new(uv)
@@ -272,6 +341,42 @@ mod tests {
         assert_eq!(command.last().map(String::as_str), Some("dist"));
         let without_python = dependency_wheel_command("uv", &[], &[], None, "req", "dist");
         assert!(!without_python.contains(&"--python".to_string()));
+
+        let target = BuildTarget::parse("linux", "aarch64-unknown-linux-gnu")?;
+        let targeted = dependency_wheel_command_for_target(
+            "uv",
+            &[],
+            &[],
+            Some("3.14.5"),
+            "req",
+            "dist",
+            Some(target),
+        );
+        let joined = targeted.join(" ");
+        assert!(
+            joined.contains("--platform manylinux_2_28_aarch64"),
+            "{joined}"
+        );
+        assert!(joined.contains("--python-version 3.14"), "{joined}");
+        assert!(joined.contains("--implementation cp"), "{joined}");
+        assert!(joined.contains("--abi cp314"), "{joined}");
+        assert!(joined.contains("--only-binary=:all:"), "{joined}");
+
+        let free_threaded = dependency_wheel_command_for_target(
+            "uv",
+            &[],
+            &[],
+            Some("3.15t"),
+            "req",
+            "dist",
+            Some(target),
+        )
+        .join(" ");
+        assert!(
+            free_threaded.contains("--python-version 3.15"),
+            "{free_threaded}"
+        );
+        assert!(free_threaded.contains("--abi cp315t"), "{free_threaded}");
         Ok(())
     }
 

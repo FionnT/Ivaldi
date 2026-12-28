@@ -1,0 +1,5 @@
+dist/
+work/
+cache/
+native-target/
+__pycache__/

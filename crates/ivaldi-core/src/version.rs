@@ -3,6 +3,10 @@ use std::fs::File;
 use std::io::Read;
 use std::path::Path;
 
+/// Resolve the project version and whether the fallback was used.
+///
+/// Prefers `[project].version` then `[tool.poetry].version` in `pyproject.toml`, then the `Version`
+/// from the wheel named in `dist/.ivaldi-wheel`. Returns `(fallback, true)` when none is found.
 pub fn resolve_project_version(
     project: &Path,
     dist: &Path,
@@ -43,6 +47,7 @@ pub fn resolve_project_version(
     Ok((fallback.to_string(), true))
 }
 
+/// Read the `Version` field from a wheel's `dist-info/METADATA`, or `None` when absent or empty.
 fn read_wheel_version(wheel: &Path) -> Result<Option<String>> {
     let file =
         File::open(wheel).with_context(|| format!("could not open wheel {}", wheel.display()))?;

@@ -8,6 +8,7 @@ use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 
 use crate::config::Security;
+use crate::target::BuildTarget;
 
 pub const SECURITY_MANIFEST: &str = ".ivaldi-security.json";
 pub const DIST_MANIFEST: &str = ".ivaldi-dist-manifest.json";
@@ -68,6 +69,7 @@ pub struct SecurityManifest {
 }
 
 impl SecurityManifest {
+    /// Read and validate the security manifest at `dist`, failing when it is absent or malformed.
     pub fn load(dist: &Path) -> Result<Self> {
         let path = dist.join(SECURITY_MANIFEST);
         let content = fs::read_to_string(&path).with_context(|| {
@@ -82,6 +84,7 @@ impl SecurityManifest {
         Ok(manifest)
     }
 
+    /// Validate and write the security manifest into `dist`, creating the directory if needed.
     pub fn write(&self, dist: &Path) -> Result<()> {
         self.validate()?;
         fs::create_dir_all(dist)?;
@@ -90,6 +93,8 @@ impl SecurityManifest {
         Ok(())
     }
 
+    /// Validate the security tier and every pinned artifact, rejecting path-like names and
+    /// malformed checksums.
     pub fn validate(&self) -> Result<()> {
         if !matches!(self.security.as_str(), "default" | "install" | "runtime") {
             bail!(
@@ -122,6 +127,7 @@ impl SecurityManifest {
     }
 }
 
+/// Reject anything that is not exactly 64 hexadecimal digits, naming `label` in the error.
 fn validate_checksum(value: &str, label: &str) -> Result<()> {
     if value.len() != 64 || !value.chars().all(|character| character.is_ascii_hexdigit()) {
         bail!("malformed pinned {label} checksum in security manifest");
@@ -129,6 +135,7 @@ fn validate_checksum(value: &str, label: &str) -> Result<()> {
     Ok(())
 }
 
+/// Require a single normal path component so embedded artifact names cannot traverse directories.
 fn validate_embedded_name(name: &str) -> Result<()> {
     let path = Path::new(name);
     if name.is_empty()
@@ -142,11 +149,13 @@ fn validate_embedded_name(name: &str) -> Result<()> {
     Ok(())
 }
 
+/// Resolve an embedded artifact under `dist/.ivaldi-artifacts`, rejecting unsafe names.
 pub fn artifact_path(dist: &Path, name: &str) -> Result<PathBuf> {
     validate_embedded_name(name)?;
     Ok(dist.join(ARTIFACTS_DIR).join(name))
 }
 
+/// Case-insensitively test whether `arg` starts with a known TLS-weakening CLI flag.
 pub fn is_forbidden_arg(arg: &str) -> bool {
     let normalized = arg.to_ascii_lowercase();
     FORBIDDEN_ARG_PREFIXES
@@ -154,11 +163,14 @@ pub fn is_forbidden_arg(arg: &str) -> bool {
         .any(|prefix| normalized.starts_with(prefix))
 }
 
+/// Case-insensitively test whether `key` names an environment variable that can weaken TLS
+/// verification for uv/pip.
 pub fn is_tls_env_var(key: &str) -> bool {
     let upper = key.to_ascii_uppercase();
     TLS_ENV_VARS.contains(&upper.as_str())
 }
 
+/// Sorted names of the current process's TLS-related environment variables.
 pub fn tls_env_keys() -> Vec<String> {
     let mut keys: Vec<String> = std::env::vars_os()
         .filter_map(|(key, _)| key.into_string().ok())
@@ -175,6 +187,7 @@ pub fn scrub_tls_env(command: &mut std::process::Command) {
     }
 }
 
+/// Reject insecure options in `args` when `security` is hardened; a no-op otherwise.
 pub fn validate_security_args(security: Security, args: &[String], scope: &str) -> Result<()> {
     if !security.is_hardened() {
         return Ok(());
@@ -191,6 +204,7 @@ pub fn validate_security_args(security: Security, args: &[String], scope: &str) 
     Ok(())
 }
 
+/// Print a warning to stderr for each insecure option that install-time validation will reject.
 pub fn warn_security_args(security: Security, args: &[String], scope: &str) {
     if !security.is_hardened() {
         return;
@@ -210,11 +224,14 @@ pub fn sha256_bytes(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
 }
 
+/// Hash the file at `path`, returning its lowercase hexadecimal SHA-256 digest.
 pub fn sha256_file(path: &Path) -> Result<String> {
     let bytes = fs::read(path).with_context(|| format!("could not read {}", path.display()))?;
     Ok(sha256_bytes(&bytes))
 }
 
+/// Extract the leading whitespace-delimited token of `text` as a checksum, naming `source` in
+/// errors.
 pub fn parse_checksum(text: &str, source: &str) -> Result<String> {
     let token = text.split_whitespace().next().unwrap_or("");
     if token.len() != 64 || !token.chars().all(|character| character.is_ascii_hexdigit()) {
@@ -223,6 +240,7 @@ pub fn parse_checksum(text: &str, source: &str) -> Result<String> {
     Ok(token.to_ascii_lowercase())
 }
 
+/// Fetch a `.sha256` sidecar over the network and parse its checksum.
 pub fn fetch_sha256_sidecar(url: &str) -> Result<String> {
     let response = ureq::get(url)
         .call()
@@ -232,6 +250,8 @@ pub fn fetch_sha256_sidecar(url: &str) -> Result<String> {
     parse_checksum(&text, url)
 }
 
+/// Download `url` to `destination`, streaming into a temporary file that is renamed into place
+/// only once its SHA-256 matches `expected_sha256`.
 pub fn download_verified(url: &str, destination: &Path, expected_sha256: &str) -> Result<()> {
     validate_checksum(expected_sha256, "download")?;
     let response = ureq::get(url)
@@ -292,6 +312,7 @@ pub fn python_checksum_url(url: &str) -> String {
     }
 }
 
+/// Look up the checksum for `filename` in a `SHA256SUMS`-style listing, naming `source` in errors.
 pub fn parse_checksum_sums(text: &str, filename: &str, source: &str) -> Result<String> {
     for line in text.lines() {
         let mut fields = line.split_whitespace();
@@ -310,6 +331,7 @@ pub fn parse_checksum_sums(text: &str, filename: &str, source: &str) -> Result<S
     bail!("No checksum for {filename} found in {source}")
 }
 
+/// Fetch the release `SHA256SUMS` for a python-build-standalone archive and select its checksum.
 pub fn fetch_python_checksum(archive_url: &str) -> Result<String> {
     let filename = python_archive_name(archive_url);
     let source = python_checksum_url(archive_url);
@@ -321,6 +343,7 @@ pub fn fetch_python_checksum(archive_url: &str) -> Result<String> {
     parse_checksum_sums(&text, &filename, &source)
 }
 
+/// Extract the archive file name from `url`, ignoring any query string and decoding `%2B` to `+`.
 pub fn python_archive_name(url: &str) -> String {
     let last = url
         .split('?')
@@ -338,37 +361,7 @@ pub struct PythonDownload {
     pub url: String,
 }
 
-#[cfg(target_os = "macos")]
-fn uv_os_name() -> &'static str {
-    "macos"
-}
-
-#[cfg(target_os = "windows")]
-fn uv_os_name() -> &'static str {
-    "windows"
-}
-
-#[cfg(not(any(target_os = "macos", target_os = "windows")))]
-fn uv_os_name() -> &'static str {
-    "linux"
-}
-
-fn uv_arch_name_for(arch: &str) -> String {
-    match arch {
-        "aarch64" => "aarch64",
-        "x86_64" => "x86_64",
-        "x86" => "x86",
-        "arm" => "armv7",
-        "powerpc64" => "powerpc64le",
-        other => other,
-    }
-    .to_string()
-}
-
-fn uv_arch_name() -> String {
-    uv_arch_name_for(std::env::consts::ARCH)
-}
-
+/// Match a uv `libc` field against the expected C library for `os`/`arch`/`musl`.
 fn uv_libc_matches_for(entry: &str, os: &str, arch: &str, musl: bool) -> bool {
     if os == "linux" {
         if musl {
@@ -383,15 +376,7 @@ fn uv_libc_matches_for(entry: &str, os: &str, arch: &str, musl: bool) -> bool {
     }
 }
 
-fn uv_libc_matches(entry: &str) -> bool {
-    uv_libc_matches_for(
-        entry,
-        uv_os_name(),
-        std::env::consts::ARCH,
-        crate::install::is_musl(),
-    )
-}
-
+/// Human-readable libc label used in error messages for `os`/`arch`/`musl`.
 fn uv_libc_description_for(os: &str, arch: &str, musl: bool) -> &'static str {
     if os == "linux" {
         if musl {
@@ -406,14 +391,15 @@ fn uv_libc_description_for(os: &str, arch: &str, musl: bool) -> &'static str {
     }
 }
 
-fn uv_libc_description() -> &'static str {
-    uv_libc_description_for(
-        uv_os_name(),
-        std::env::consts::ARCH,
-        crate::install::is_musl(),
-    )
+fn uv_libc_matches_target(entry: &str, target: &BuildTarget) -> bool {
+    uv_libc_matches_for(entry, target.uv_os_name(), target.arch, target.is_musl())
 }
 
+fn uv_libc_description_target(target: &BuildTarget) -> &'static str {
+    uv_libc_description_for(target.uv_os_name(), target.arch, target.is_musl())
+}
+
+/// Order candidate versions, preferring `version_parts` and falling back to parsing `version`.
 fn version_rank(entry: &serde_json::Value, version: &str) -> u64 {
     let parts = &entry["version_parts"];
     let major = parts["major"].as_u64();
@@ -430,6 +416,8 @@ fn version_rank(entry: &serde_json::Value, version: &str) -> u64 {
         + numbers.next().unwrap_or(0)
 }
 
+/// Choose the exact `requested` Python build or, failing that, the highest matching version,
+/// constrained by `os`, `arch` and the `libc_matches` predicate.
 fn select_python_download(
     entries: &[serde_json::Value],
     requested: &str,
@@ -481,7 +469,17 @@ fn select_python_download(
     best.map(|(_, download)| download)
 }
 
+/// Resolve a pinned Python download for the current build target by invoking `uv python list`.
 pub fn resolve_python_download(uv: &Path, version: &str) -> Result<PythonDownload> {
+    resolve_python_download_for(uv, version, BuildTarget::current()?)
+}
+
+/// As [`resolve_python_download`], but for an explicit `target`; runs `uv` as a subprocess.
+pub fn resolve_python_download_for(
+    uv: &Path,
+    version: &str,
+    target: &BuildTarget,
+) -> Result<PythonDownload> {
     let output = Command::new(uv)
         .args([
             "python",
@@ -504,16 +502,20 @@ pub fn resolve_python_download(uv: &Path, version: &str) -> Result<PythonDownloa
     let entries: Vec<serde_json::Value> =
         serde_json::from_slice(&output.stdout).context("could not parse uv python list output")?;
     let requested = version.trim().trim_start_matches('v');
-    let os = uv_os_name();
-    let arch = uv_arch_name();
-    select_python_download(&entries, requested, os, &arch, &uv_libc_matches).ok_or_else(|| {
+    let os = target.uv_os_name();
+    let arch = target.uv_arch_name();
+    select_python_download(&entries, requested, os, arch, &|entry| {
+        uv_libc_matches_target(entry, target)
+    })
+    .ok_or_else(|| {
         anyhow!(
             "could not resolve a pinned Python download for {requested} on {os}/{arch}/{}",
-            uv_libc_description()
+            uv_libc_description_target(target)
         )
     })
 }
 
+/// Restrict `path` to owner-only access (`0700`) on Unix; a no-op elsewhere.
 pub fn harden_directory(path: &Path) -> Result<()> {
     #[cfg(unix)]
     {
@@ -526,6 +528,7 @@ pub fn harden_directory(path: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Strip group and other write bits from `path` on Unix; a no-op elsewhere.
 pub fn harden_file(path: &Path) -> Result<()> {
     #[cfg(unix)]
     {
@@ -549,6 +552,7 @@ pub const PYTHON_ENV_VARS: &[&str] = &[
     "PYTHONWARNINGS",
 ];
 
+/// Sorted names of the current process's `PYTHON*` environment variables.
 pub fn python_env_keys() -> Vec<String> {
     let mut keys: Vec<String> = std::env::vars_os()
         .filter_map(|(key, _)| key.into_string().ok())
@@ -558,6 +562,8 @@ pub fn python_env_keys() -> Vec<String> {
     keys
 }
 
+/// Remove every `PYTHON*` variable from the current process environment so child interpreters
+/// start from a clean state.
 pub fn scrub_process_python_env() {
     for key in python_env_keys() {
         std::env::remove_var(key);
@@ -572,6 +578,7 @@ pub struct DistManifest {
 }
 
 impl DistManifest {
+    /// Read and parse the dist integrity manifest at `dist`.
     pub fn load(dist: &Path) -> Result<Self> {
         let path = dist.join(DIST_MANIFEST);
         let content = fs::read_to_string(&path)
@@ -581,6 +588,7 @@ impl DistManifest {
         Ok(manifest)
     }
 
+    /// Read and parse the runtime integrity manifest recorded inside `app`.
     pub fn load_runtime(app: &Path) -> Result<Self> {
         let path = app.join(RUNTIME_MANIFEST);
         let content = fs::read_to_string(&path)
@@ -590,12 +598,14 @@ impl DistManifest {
         Ok(manifest)
     }
 
+    /// Serialize the manifest into `dist`.
     pub fn write(&self, dist: &Path) -> Result<()> {
         let content = serde_json::to_string_pretty(self)?;
         fs::write(dist.join(DIST_MANIFEST), format!("{content}\n"))?;
         Ok(())
     }
 
+    /// Serialize the manifest into `app` as the runtime manifest.
     pub fn write_runtime(&self, app: &Path) -> Result<()> {
         let content = serde_json::to_string_pretty(self)?;
         fs::write(app.join(RUNTIME_MANIFEST), format!("{content}\n"))?;
@@ -603,12 +613,14 @@ impl DistManifest {
     }
 }
 
+/// Whether `relative` is Python bytecode (a `__pycache__` path, `.pyc` or `.pyo`).
 fn is_bytecode_path(relative: &str) -> bool {
     relative.split('/').any(|part| part == "__pycache__")
         || relative.to_ascii_lowercase().ends_with(".pyc")
         || relative.to_ascii_lowercase().ends_with(".pyo")
 }
 
+/// Whether `relative` equals one of `ignore_prefixes` or sits beneath it as a directory.
 fn path_ignored(relative: &str, ignore_prefixes: &[&str]) -> bool {
     ignore_prefixes.iter().any(|prefix| {
         relative == *prefix
@@ -618,6 +630,8 @@ fn path_ignored(relative: &str, ignore_prefixes: &[&str]) -> bool {
     })
 }
 
+/// Hash every file beneath `directory` (relative to `root`) and collect its symlinks, honouring
+/// the ignore prefixes and optional bytecode skipping.
 fn relative_entries(
     root: &Path,
     directory: &Path,
@@ -637,6 +651,8 @@ fn relative_entries(
     Ok((hash_entries(&paths)?, symlinks))
 }
 
+/// Recursively walk `directory`, recording regular files and symlinks (relative to `root`) while
+/// skipping ignored paths; errors on other file types.
 fn collect_entries(
     root: &Path,
     directory: &Path,
@@ -683,6 +699,8 @@ fn collect_entries(
     Ok(())
 }
 
+/// SHA-256 hash the given files, hashing in parallel above a small threshold to speed up large
+/// trees.
 fn hash_entries(paths: &[(String, PathBuf)]) -> Result<BTreeMap<String, String>> {
     if paths.len() < 8 {
         let mut hashed = BTreeMap::new();
@@ -731,6 +749,7 @@ fn hash_entries(paths: &[(String, PathBuf)]) -> Result<BTreeMap<String, String>>
     Ok(hashed)
 }
 
+/// Hash the built dist and write `.ivaldi-dist-manifest.json` into it, returning the manifest.
 pub fn write_dist_manifest(dist: &Path) -> Result<DistManifest> {
     let (files, symlinks) = relative_entries(dist, dist, &[DIST_MANIFEST, METADATA_FILE], false)?;
     let manifest = DistManifest { files, symlinks };
@@ -738,6 +757,8 @@ pub fn write_dist_manifest(dist: &Path) -> Result<DistManifest> {
     Ok(manifest)
 }
 
+/// Hash the installed runtime (skipping the runtime cache and bytecode) and write
+/// `.ivaldi-runtime-manifest.json` into `app`, returning the manifest.
 pub fn write_runtime_manifest(app: &Path) -> Result<DistManifest> {
     let (files, symlinks) =
         relative_entries(app, app, &[RUNTIME_MANIFEST, RUNTIME_CACHE_DIR], true)?;
@@ -746,10 +767,14 @@ pub fn write_runtime_manifest(app: &Path) -> Result<DistManifest> {
     Ok(manifest)
 }
 
+/// Verify the installed tree at `installed` against `manifest`, rejecting missing, modified or
+/// unexpected files and symlinks.
 pub fn verify_dist_manifest(installed: &Path, manifest: &DistManifest) -> Result<()> {
     verify_dist_manifest_excluding(installed, manifest, &[])
 }
 
+/// As [`verify_dist_manifest`], but tolerating paths under `ignore_prefixes` (used to skip
+/// embedded archives that are verified separately at install time).
 pub fn verify_dist_manifest_excluding(
     installed: &Path,
     manifest: &DistManifest,
@@ -764,6 +789,8 @@ pub fn verify_dist_manifest_excluding(
     )
 }
 
+/// Compare a scanned tree against `manifest`, failing on any modified, missing or extra file or
+/// symlink outside the ignore sets.
 fn verify_tree(
     root: &Path,
     manifest: &DistManifest,
@@ -814,6 +841,7 @@ fn verify_tree(
     Ok(())
 }
 
+/// Load the trusted manifest and require the installed dist manifest to be byte-identical to it.
 fn verify_manifest_pair(installed: &Path, trusted: &Path) -> Result<DistManifest> {
     let trusted_manifest = DistManifest::load(trusted)?;
     let installed_manifest = installed.join(DIST_MANIFEST);
@@ -827,6 +855,7 @@ fn verify_manifest_pair(installed: &Path, trusted: &Path) -> Result<DistManifest
     Ok(trusted_manifest)
 }
 
+/// Verify an installed dist against the trusted launcher payload manifest.
 pub fn verify_installed_dist(installed: &Path, trusted: &Path) -> Result<()> {
     let manifest = verify_manifest_pair(installed, trusted)?;
     verify_dist_manifest(installed, &manifest)
@@ -877,6 +906,7 @@ pub fn verify_runtime(settings: &crate::paths::Settings) -> Result<()> {
     )
 }
 
+/// Write `bytes` to `path`, creating any missing parent directories first.
 pub fn write_bytes_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
@@ -1384,12 +1414,6 @@ mod tests {
         assert_eq!(selected.key, "latest");
         assert!(select_python_download(&entries, "3.15", "linux", "aarch64", &gnu).is_none());
         assert!(select_python_download(&entries, "3.14", "macos", "aarch64", &gnu).is_none());
-        assert_eq!(uv_arch_name_for("aarch64"), "aarch64");
-        assert_eq!(uv_arch_name_for("x86_64"), "x86_64");
-        assert_eq!(uv_arch_name_for("x86"), "x86");
-        assert_eq!(uv_arch_name_for("arm"), "armv7");
-        assert_eq!(uv_arch_name_for("powerpc64"), "powerpc64le");
-        assert_eq!(uv_arch_name_for("riscv64"), "riscv64");
         assert!(uv_libc_matches_for("none", "macos", "aarch64", false));
         assert!(uv_libc_matches_for("musl", "linux", "aarch64", true));
         assert!(uv_libc_matches_for("gnueabihf", "linux", "arm", false));
@@ -1399,8 +1423,9 @@ mod tests {
         assert_eq!(uv_libc_description_for("linux", "arm", false), "gnueabihf");
         assert_eq!(uv_libc_description_for("linux", "aarch64", false), "gnu");
         assert_eq!(uv_libc_description_for("macos", "aarch64", false), "none");
+        let host = BuildTarget::current()?;
         assert!(matches!(
-            uv_libc_description(),
+            uv_libc_description_target(host),
             "none" | "gnu" | "musl" | "gnueabihf"
         ));
         Ok(())
@@ -1420,6 +1445,39 @@ mod tests {
         fs::set_permissions(&uv, fs::Permissions::from_mode(0o755))?;
         crate::settle_script();
         assert!(resolve_python_download(&uv, "3.14").is_err());
+        fs::remove_dir_all(root).ok();
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn resolve_python_download_for_selects_target_architecture_and_libc(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        use std::os::unix::fs::PermissionsExt;
+        let root = temp_root("resolve-target")?;
+        let uv = root.join("uv");
+        fs::write(
+            &uv,
+            "#!/bin/sh\ncat <<'JSON'\n[{\"version\":\"3.14.5\",\"os\":\"linux\",\"arch\":\"aarch64\",\"libc\":\"gnu\",\"implementation\":\"cpython\",\"variant\":\"default\",\"key\":\"gnu-key\",\"url\":\"https://example.test/gnu.tar.gz\"},{\"version\":\"3.14.5\",\"os\":\"linux\",\"arch\":\"aarch64\",\"libc\":\"musl\",\"implementation\":\"cpython\",\"variant\":\"default\",\"key\":\"musl-key\",\"url\":\"https://example.test/musl.tar.gz\"},{\"version\":\"3.14.5\",\"os\":\"macos\",\"arch\":\"aarch64\",\"libc\":\"none\",\"implementation\":\"cpython\",\"variant\":\"default\",\"key\":\"mac-key\",\"url\":\"https://example.test/mac.tar.gz\"}]\nJSON\n",
+        )?;
+        fs::set_permissions(&uv, fs::Permissions::from_mode(0o755))?;
+        crate::settle_script();
+
+        let gnu = BuildTarget::parse("linux", "aarch64-unknown-linux-gnu")?;
+        let selected = resolve_python_download_for(&uv, "3.14", gnu)?;
+        assert_eq!(selected.key, "gnu-key");
+        assert_eq!(selected.url, "https://example.test/gnu.tar.gz");
+
+        let musl = BuildTarget::parse("linux", "aarch64-unknown-linux-musl")?;
+        let selected = resolve_python_download_for(&uv, "3.14", musl)?;
+        assert_eq!(selected.key, "musl-key");
+
+        let mac = BuildTarget::parse("darwin", "aarch64-apple-darwin")?;
+        let selected = resolve_python_download_for(&uv, "3.14", mac)?;
+        assert_eq!(selected.key, "mac-key");
+
+        let windows = BuildTarget::parse("windows", "x86_64-pc-windows-msvc")?;
+        assert!(resolve_python_download_for(&uv, "3.14", windows).is_err());
         fs::remove_dir_all(root).ok();
         Ok(())
     }

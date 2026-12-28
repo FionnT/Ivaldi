@@ -74,10 +74,23 @@ def main():
 """
 
 
+def host_target() -> str:
+    machine = platform.machine().lower()
+    mapping = {
+        "arm64": "aarch64-apple-darwin",
+        "x86_64": "x86_64-apple-darwin",
+    }
+    try:
+        return mapping[machine]
+    except KeyError:
+        raise RuntimeError(f"Unsupported macOS host architecture: {machine}") from None
+
+
 def main() -> int:
     if platform.system() != "Darwin":
         print("Skipping: macOS only")
         return 0
+    target = host_target()
     with tempfile.TemporaryDirectory(prefix="ivaldi-keychain-") as temporary:
         project = Path(temporary) / "demo"
         package = project / "keychain_demo"
@@ -90,7 +103,7 @@ def main() -> int:
         (project / "ivaldi.toml").write_text(
             '[app]\nmode = "executor"\nentrypoint = "keychain_demo:main"\ninclude = ["keychain_demo/**/*"]\n'
             '[uv]\nversion = "0.12.3"\n[python]\nversion = "3.14.5"\n'
-            '[darwin]\nlocation = "com.example.ivaldi-keychain-smoke"\nalias = "ivaldi-keychain-smoke"\nadd_to_path = false\nadmin = false\n'
+            f'[darwin]\nlocation = "com.example.ivaldi-keychain-smoke"\nalias = "ivaldi-keychain-smoke"\nadd_to_path = false\nadmin = false\ntargets = ["{target}"]\n'
             '[linux]\nlocation = "ivaldi-keychain-smoke"\nalias = "ivaldi-keychain-smoke"\nadd_to_path = false\nadmin = false\n'
             '[windows]\nlocation = "IvaldiKeychainSmoke"\nalias = "ivaldi-keychain-smoke"\nadd_to_path = false\nadmin = false\n',
             encoding="utf-8",
