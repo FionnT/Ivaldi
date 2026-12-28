@@ -106,6 +106,8 @@ pub const SUPPORTED_TARGETS: &[BuildTarget] = &[
 ];
 
 impl BuildTarget {
+    /// Resolves a configured `triple` to a supported target for `system`.
+    /// Errors if the triple is unknown or belongs to a different OS section.
     pub fn parse(system: &str, triple: &str) -> Result<&'static Self> {
         let os = system.to_ascii_lowercase();
         let target = SUPPORTED_TARGETS
@@ -123,6 +125,7 @@ impl BuildTarget {
         Ok(target)
     }
 
+    /// Returns all supported targets for the given OS name (case-insensitive).
     pub fn for_os(system: &str) -> Vec<&'static Self> {
         let os = system.to_ascii_lowercase();
         SUPPORTED_TARGETS
@@ -131,6 +134,8 @@ impl BuildTarget {
             .collect()
     }
 
+    /// Detects the host build target from the running OS/architecture.
+    /// Errors on unsupported hosts.
     pub fn current() -> Result<&'static Self> {
         let os = std::env::consts::OS;
         let arch = std::env::consts::ARCH;
@@ -157,6 +162,7 @@ impl BuildTarget {
             .ok_or_else(|| anyhow::anyhow!("Unsupported host target: {triple}"))
     }
 
+    /// Whether this target matches the detected host (false if the host is unsupported).
     pub fn is_host(self) -> bool {
         Self::current().is_ok_and(|host| host.triple == self.triple)
     }
@@ -177,6 +183,7 @@ impl BuildTarget {
         self.libc == Some("musl")
     }
 
+    /// The OS name used by uv (`macos`, `windows`, or `linux`).
     pub fn uv_os_name(self) -> &'static str {
         match self.os {
             "darwin" => "macos",
@@ -185,6 +192,7 @@ impl BuildTarget {
         }
     }
 
+    /// The architecture name used by uv (`armv7`, `powerpc64le`, or the Rust arch).
     pub fn uv_arch_name(self) -> &'static str {
         match self.arch {
             "arm" => "armv7",
@@ -209,6 +217,7 @@ impl BuildTarget {
         }
     }
 
+    /// The display name for the target's OS (`Darwin`, `Windows`, or `Linux`).
     pub fn system_name(self) -> &'static str {
         match self.os {
             "darwin" => "Darwin",
@@ -285,6 +294,7 @@ impl BuildTarget {
     }
 }
 
+/// A comma-separated list of supported target triples, for error messages.
 pub fn supported_target_names() -> String {
     SUPPORTED_TARGETS
         .iter()

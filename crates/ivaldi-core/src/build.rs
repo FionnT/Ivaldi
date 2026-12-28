@@ -4,6 +4,8 @@ use std::path::Path;
 
 use crate::target::BuildTarget;
 
+/// Resets `stage` and `dist` (deleting existing contents) and copies the project's
+/// `ivaldi.toml` into `dist`. Errors if the config is missing.
 pub fn prepare_build(project: &Path, stage: &Path, dist: &Path) -> Result<()> {
     for directory in [stage, dist] {
         if directory.exists() {
@@ -18,6 +20,8 @@ pub fn prepare_build(project: &Path, stage: &Path, dist: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Returns the sorted optional-dependency names from the staged `pyproject.toml`.
+/// Returns an empty list unless `all_extras` is set.
 pub fn get_configured_extras(stage: &Path, all_extras: bool) -> Result<Vec<String>> {
     if !all_extras {
         return Ok(Vec::new());
@@ -35,6 +39,8 @@ pub fn get_configured_extras(stage: &Path, all_extras: bool) -> Result<Vec<Strin
     Ok(extras)
 }
 
+/// Chooses the executable name: `alias`, then `name`, then `project_name`, appending
+/// `.exe` on Windows when absent.
 pub fn get_executable_name(
     alias: Option<&str>,
     name: Option<&str>,
@@ -52,6 +58,7 @@ pub fn get_executable_name(
     result
 }
 
+/// Builds the `uv` command that collects dependency wheels for the host platform.
 pub fn dependency_wheel_command(
     uv: &str,
     uv_build_args: &[String],
@@ -71,6 +78,10 @@ pub fn dependency_wheel_command(
     )
 }
 
+/// Builds the `uv`/`pip wheel` command that collects dependency wheels.
+///
+/// When `target` is set, emits cross-platform `--platform`, `--python-version`, `--abi`,
+/// and `--only-binary=:all:` flags for that target.
 pub fn dependency_wheel_command_for_target(
     uv: &str,
     uv_build_args: &[String],
@@ -127,6 +138,10 @@ pub fn dependency_wheel_command_for_target(
     command
 }
 
+/// Returns the canonicalized wheel path as a requirement string.
+///
+/// With `all_extras`, reads the wheel metadata and appends its `Provides-Extra` names;
+/// errors when the wheel has no single identifiable metadata.
 pub fn wheel_requirement(wheel: &Path, all_extras: bool) -> Result<String> {
     let resolved = wheel.canonicalize().unwrap_or_else(|_| wheel.to_path_buf());
     let mut requirement = resolved.to_string_lossy().into_owned();
@@ -170,6 +185,7 @@ pub fn wheel_requirement(wheel: &Path, all_extras: bool) -> Result<String> {
     Ok(requirement)
 }
 
+/// Errors unless the wheel contains at least one non-`.dist-info` package file.
 pub fn validate_wheel_contents(wheel: &Path) -> Result<()> {
     let file = fs::File::open(wheel)?;
     let mut archive = zip::ZipArchive::new(file)?;
@@ -197,6 +213,10 @@ pub fn validate_wheel_contents(wheel: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Builds the project wheel into `dist` via `uv build` (external process).
+///
+/// Returns the wheel filename, writes a `.ivaldi-wheel` marker, and errors if the build
+/// fails or produces no wheel.
 pub fn build_project_wheel(uv: &Path, stage: &Path, dist: &Path) -> Result<String> {
     fs::create_dir_all(dist)?;
     let output = std::process::Command::new(uv)

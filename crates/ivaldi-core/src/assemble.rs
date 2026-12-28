@@ -7,6 +7,11 @@ use std::path::{Path, PathBuf};
 
 use crate::payload::{build_footer, dist_manifest_checksum};
 
+/// Assemble a launcher executable by appending a payload archive and footer to `host`.
+///
+/// The host binary is copied to a temporary file, given native metadata, then the gzip tar payload
+/// (with optional metadata JSON) and footer are appended before an atomic rename to `output`. The
+/// unix executable bit is set. Errors when `host` or `dist` is missing or the metadata is invalid.
 pub fn assemble_launcher(
     host: &Path,
     dist: &Path,
@@ -76,6 +81,10 @@ pub fn assemble_launcher(
     Ok(())
 }
 
+/// Build the gzip-compressed tar payload for `dist`.
+///
+/// Entries are collected and sorted for determinism, timestamps are zeroed, and an optional
+/// metadata JSON is appended as `dist/.ivaldi-metadata.json`.
 pub fn create_payload_archive(dist: &Path, metadata_json: Option<&str>) -> Result<Vec<u8>> {
     let encoder = GzBuilder::new()
         .mtime(0)
@@ -132,6 +141,7 @@ pub fn create_payload_archive(dist: &Path, metadata_json: Option<&str>) -> Resul
     Ok(encoder.finish()?)
 }
 
+/// Recursively collect every path under `directory` relative to `root`, directories included.
 fn collect_entries(root: &Path, directory: &Path, output: &mut Vec<PathBuf>) -> Result<()> {
     for entry in fs::read_dir(directory)? {
         let entry = entry?;

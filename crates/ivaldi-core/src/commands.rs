@@ -22,6 +22,10 @@ use crate::version::resolve_project_version;
 
 const SCHEMA_URL: &str = "https://raw.githubusercontent.com/FionnT/Ivaldi/main/ivaldi.schema.json";
 
+/// Locates the nearest `ivaldi.toml`, walking up from `start`.
+///
+/// When a parent `pyproject.toml` contains `[tool.ivaldi]`, regenerates and returns the
+/// corresponding `ivaldi.toml` (writing it to disk). Errors when neither is found.
 pub fn find_config_file(start: &Path) -> Result<PathBuf> {
     let mut directory = start.to_path_buf();
     loop {
@@ -57,6 +61,10 @@ pub fn find_config_file(start: &Path) -> Result<PathBuf> {
     bail!("Could not find ivaldi.toml or [tool.ivaldi] in pyproject.toml in {} or any parent directory", start.display())
 }
 
+/// Copies the selected project files into the build stage directory.
+///
+/// Synthesizes a minimal `pyproject.toml` and `readme.md` when the project has no build
+/// configuration, then returns the absolute staged source paths.
 fn collect_to_stage(
     project: &Path,
     stage: &Path,
@@ -181,6 +189,8 @@ fn find_uv(settings_json: &serde_json::Value, tools_root: Option<&Path>) -> Resu
     )
 }
 
+/// Resolves `uv`, preferring `path_env`/`tools_root`, otherwise downloading the configured
+/// release into `tools_root/.tools` (network and filesystem side effects).
 fn find_uv_with(
     settings_json: &serde_json::Value,
     path_env: Option<&std::ffi::OsStr>,
@@ -208,6 +218,8 @@ fn find_uv_with(
     Ok(uv)
 }
 
+/// Searches `path_env` for a version-matching `uv`, then the `tools_root` tool cache.
+/// Errors when no matching `uv` is found and no tools root is available.
 fn find_uv_in(
     settings_json: &serde_json::Value,
     path_env: Option<&std::ffi::OsStr>,
@@ -234,6 +246,8 @@ fn find_uv_in(
     )
 }
 
+/// Validates launcher settings before building: the configured icon must exist and, for
+/// Windows with a `company_name`, `app.version` must parse as a Windows version.
 fn validate_launcher_for(
     settings_json: &serde_json::Value,
     project: &Path,
@@ -262,6 +276,8 @@ fn validate_launcher_for(
     Ok(())
 }
 
+/// Builds the launcher for every configured target, returning the output paths.
+/// Uses the current working directory to locate the project.
 pub fn build_command(location: &Path) -> Result<Vec<PathBuf>> {
     let cwd = std::env::current_dir()?;
     build_command_with(location, &cwd, None)
@@ -272,6 +288,7 @@ struct BuildStage {
 }
 
 impl BuildStage {
+    /// Creates a unique temporary staging directory, removed when the guard is dropped.
     fn create() -> Self {
         static NEXT_ID: AtomicU64 = AtomicU64::new(0);
         let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
@@ -291,6 +308,8 @@ impl Drop for BuildStage {
     }
 }
 
+/// Collects the string entries of `settings_json[table][key]`, silently skipping
+/// non-string elements.
 fn setting_string_array(settings_json: &serde_json::Value, table: &str, key: &str) -> Vec<String> {
     settings_json[table][key]
         .as_array()
@@ -300,6 +319,7 @@ fn setting_string_array(settings_json: &serde_json::Value, table: &str, key: &st
         .collect()
 }
 
+/// Parses the `app.security` tier from the settings, defaulting to `default`.
 fn security_tier(settings_json: &serde_json::Value) -> Result<Security> {
     Security::parse(settings_json["app"]["security"].as_str())
 }
@@ -433,6 +453,7 @@ fn write_strict_requirements(
     Ok(())
 }
 
+/// Runs `uv --version` and reports whether its version matches `expected`.
 fn uv_version_matches(uv: &Path, expected: &str) -> bool {
     Command::new(uv)
         .arg("--version")
@@ -571,6 +592,7 @@ fn prepare_security(
     Ok(())
 }
 
+/// Clears and recreates `dist`, then copies the project's `ivaldi.toml` into it.
 fn prepare_target_dist(project: &Path, dist: &Path) -> Result<()> {
     if dist.exists() {
         fs::remove_dir_all(dist)?;
@@ -582,6 +604,7 @@ fn prepare_target_dist(project: &Path, dist: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Appends the target triple (before `.exe` on Windows) to disambiguate outputs.
 fn target_executable_name(executable_name: String, target: &BuildTarget) -> String {
     if target.is_windows() {
         let stem = executable_name
@@ -593,6 +616,11 @@ fn target_executable_name(executable_name: String, target: &BuildTarget) -> Stri
     }
 }
 
+/// Builds launcher outputs for all configured targets using `cwd` to find the project.
+///
+/// Runs `uv` (an external process) and performs extensive filesystem writes: it stages
+/// sources, builds the project wheel, collects dependency wheels, and assembles each
+/// launcher. `uv_override` bypasses `uv` discovery, mainly for tests.
 fn build_command_with(
     location: &Path,
     cwd: &Path,
@@ -761,12 +789,14 @@ fn build_command_with(
     Ok(outputs)
 }
 
+/// Loads runtime settings for a built `location` using the current home and platform.
 fn runtime_settings(location: &Path) -> Result<crate::paths::Settings> {
     let system = current_platform_name();
     let home = crate::paths::home_dir();
     runtime_settings_for(location, &home, system)
 }
 
+/// Loads and validates `location/dist/ivaldi.toml`, deriving per-platform paths.
 fn runtime_settings_for(
     location: &Path,
     home: &Path,
@@ -782,6 +812,8 @@ fn runtime_settings_for(
     Ok(settings)
 }
 
+/// Installs the application from the built `location` into its platform home, returning
+/// the install root. Performs filesystem writes.
 pub fn install_command(location: &Path) -> Result<PathBuf> {
     let mut settings = runtime_settings(location)?;
     let bundled = location.join("dist");
@@ -789,11 +821,14 @@ pub fn install_command(location: &Path) -> Result<PathBuf> {
     Ok(settings.app)
 }
 
+/// Removes an installed application, using the build at `location` to resolve paths.
 pub fn uninstall_command(location: &Path) -> Result<()> {
     let settings = runtime_settings(location)?;
     uninstall(&settings)
 }
 
+/// Runs the installed application's entrypoint, forwarding `args`, and returns its exit
+/// code.
 pub fn run_command(location: &Path, args: &[String]) -> Result<i32> {
     let settings = runtime_settings(location)?;
     run_proxy(&settings, args)
@@ -819,6 +854,8 @@ fn run_command_for(location: &Path, home: &Path, system: &str, args: &[String]) 
     run_proxy(&settings, args)
 }
 
+/// Reports whether the current process has administrator/root privileges.
+/// Uses platform-specific checks (`geteuid` on Unix, `IsUserAnAdmin` on Windows).
 fn is_admin() -> bool {
     #[cfg(unix)]
     {
@@ -838,10 +875,12 @@ fn is_admin() -> bool {
     }
 }
 
+/// Prints a platform-appropriate elevation hint and returns exit code 1.
 fn run_elevated() -> i32 {
     run_elevated_for(cfg!(target_os = "windows"))
 }
 
+/// Testable variant of `run_elevated` parameterized by platform.
 fn run_elevated_for(windows: bool) -> i32 {
     if windows {
         eprintln!("Administrator privileges are required; rerun this command as an Administrator");
@@ -851,6 +890,8 @@ fn run_elevated_for(windows: bool) -> i32 {
     1
 }
 
+/// Entry point for a bundled launcher: installs, uninstalls, or runs the app based on
+/// `args`.
 pub fn application_command(
     location: &Path,
     args: &[String],
@@ -861,6 +902,10 @@ pub fn application_command(
     application_command_for(location, args, executable, &home, system)
 }
 
+/// Testable variant of `application_command` with explicit `home` and `system`.
+///
+/// Handles `--uninstall`, installs on first run when needed, and enforces the configured
+/// `platform.admin` phase by requesting elevation instead of acting.
 fn application_command_for(
     location: &Path,
     args: &[String],

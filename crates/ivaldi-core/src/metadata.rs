@@ -12,6 +12,8 @@ pub struct LauncherMetadata {
 }
 
 impl LauncherMetadata {
+    /// Parse launcher metadata from optional JSON, falling back to the default (empty) metadata
+    /// when the input is absent, blank or `null`.
     pub fn from_json(json: Option<&str>) -> Result<Self> {
         match json {
             Some(json) if !json.trim().is_empty() => Ok(serde_json::from_str(json)?),
@@ -28,6 +30,9 @@ impl LauncherMetadata {
     }
 }
 
+/// Encode metadata as a length-prefixed JSON blob followed by the icon bytes, if any.
+///
+/// Errors when a configured icon path does not exist.
 pub fn encode_native_resource(metadata: &LauncherMetadata) -> Result<Vec<u8>> {
     let metadata_json = serde_json::to_vec(metadata)?;
     let mut resource = (metadata_json.len() as u32).to_le_bytes().to_vec();
@@ -42,6 +47,11 @@ pub fn encode_native_resource(metadata: &LauncherMetadata) -> Result<Vec<u8>> {
     Ok(resource)
 }
 
+/// Embed metadata and an optional icon into the launcher binary at `path`, dispatching to the PE,
+/// Mach-O or ELF patcher based on the file's format.
+///
+/// A no-op when `metadata` is empty or the file is not a recognised executable; rewrites the file
+/// in place otherwise.
 pub fn apply_native_metadata(path: &Path, metadata: &LauncherMetadata) -> Result<()> {
     if metadata.is_empty() {
         return Ok(());
@@ -79,6 +89,7 @@ pub fn apply_native_metadata(path: &Path, metadata: &LauncherMetadata) -> Result
     Ok(())
 }
 
+/// Patch Windows PE version-info strings, version numbers and the main icon, then rewrite `path`.
 fn apply_pe_metadata(path: &Path, metadata: &LauncherMetadata) -> Result<()> {
     let mut image = editpe::Image::parse_file(path)
         .with_context(|| format!("could not parse PE image {}", path.display()))?;
@@ -162,6 +173,10 @@ fn apply_pe_metadata(path: &Path, metadata: &LauncherMetadata) -> Result<()> {
     Ok(())
 }
 
+/// Parse a dotted Windows version string into four `u16` components, defaulting missing parts to
+/// zero.
+///
+/// Errors unless every component is a decimal number between 0 and 65535 (one to four parts).
 pub fn parse_windows_version(version: &str) -> Result<[u16; 4]> {
     let parts: Vec<&str> = version.split('.').collect();
     if parts.is_empty() || parts.len() > 4 {

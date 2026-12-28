@@ -2,6 +2,11 @@ use anyhow::{Context, Result};
 use regex::Regex;
 use std::path::{Path, PathBuf};
 
+/// Walk `project` and return the relative paths (with `/` separators) matching `include` and not
+/// outweighed by `exclude`.
+///
+/// A path is excluded when its most specific matching exclude rule is more specific than its most
+/// specific include rule. Errors on invalid glob patterns or unreadable directories.
 pub fn collect_relative_paths(
     project: &Path,
     include: &[String],
@@ -69,6 +74,7 @@ pub fn collect_relative_paths(
     Ok(collected)
 }
 
+/// Recursively collect paths under `directory` relative to `root`, including directories.
 fn walk(root: &Path, directory: &Path, output: &mut Vec<PathBuf>) -> Result<()> {
     for entry in std::fs::read_dir(directory)
         .with_context(|| format!("could not read {}", directory.display()))?
@@ -84,6 +90,8 @@ fn walk(root: &Path, directory: &Path, output: &mut Vec<PathBuf>) -> Result<()> 
     Ok(())
 }
 
+/// Rank a glob rule by specificity: more literal characters rank higher, more wildcards lower,
+/// with the raw length as a tie-breaker.
 fn specificity(rule: &str) -> (usize, isize, usize) {
     let literal = rule
         .chars()
@@ -96,6 +104,10 @@ fn specificity(rule: &str) -> (usize, isize, usize) {
     (literal, -(wildcard as isize), rule.len())
 }
 
+/// Compile a glob pattern to an anchored regex.
+///
+/// Supports `*` (single path segment), `**` (recursive), `?`, and `[...]` character classes; other
+/// characters are escaped. Errors when the resulting regex is invalid.
 pub fn glob_to_regex(pattern: &str) -> Result<Regex> {
     let pattern = pattern.trim_end_matches('/');
     let chars: Vec<char> = pattern.chars().collect();

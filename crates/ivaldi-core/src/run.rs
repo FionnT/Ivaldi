@@ -19,6 +19,8 @@ for attribute in callable_name.split("."):
 raise SystemExit(entrypoint())
 "#;
 
+/// Build the argv for an entrypoint: a `module:callable` spec is run through an embedded Python
+/// `-c` runner, while anything else is invoked directly with `args` appended.
 pub fn entrypoint_command(entrypoint: &str, python: &Path, args: &[String]) -> Vec<String> {
     if !entrypoint.contains(':') {
         let mut command = vec![entrypoint.to_string()];
@@ -37,6 +39,8 @@ pub fn entrypoint_command(entrypoint: &str, python: &Path, args: &[String]) -> V
     command
 }
 
+/// Run the application, dispatching on the configured mode (proxy or in-process executor) and
+/// returning the application's exit code.
 pub fn run(settings: &Settings, args: &[String], executable: &Path) -> Result<i32> {
     match settings.config.mode {
         Mode::Proxy => run_proxy(settings, args),
@@ -44,6 +48,10 @@ pub fn run(settings: &Settings, args: &[String], executable: &Path) -> Result<i3
     }
 }
 
+/// Run the application by spawning `uv run` with the pinned interpreter in the app directory,
+/// scrubbing `PYTHON*` variables in runtime mode and verifying the installed runtime first.
+///
+/// Returns the child's exit code (or 1 when it was terminated by a signal).
 pub fn run_proxy(settings: &Settings, args: &[String]) -> Result<i32> {
     let python = settings.python.clone();
     let uv = settings
@@ -79,6 +87,8 @@ pub fn run_proxy(settings: &Settings, args: &[String]) -> Result<i32> {
     Ok(status.code().unwrap_or(1))
 }
 
+/// Split a version string into `(major, minor)`, stripping a leading `v` and defaulting missing
+/// parts to `3` and `14`.
 fn version_parts(version: &str) -> (String, String) {
     let trimmed = version.trim().trim_start_matches('v');
     let mut parts = trimmed.split('.');
@@ -87,10 +97,13 @@ fn version_parts(version: &str) -> (String, String) {
     (major, minor)
 }
 
+/// Path to the virtual environment's `site-packages` for the host platform.
 fn venv_site_packages(settings: &Settings, major: &str, minor: &str) -> PathBuf {
     venv_site_packages_for(settings, major, minor, cfg!(target_os = "windows"))
 }
 
+/// Platform-aware `site-packages` path: `Lib/site-packages` on Windows, `lib/pythonX.Y/...`
+/// elsewhere.
 fn venv_site_packages_for(settings: &Settings, major: &str, minor: &str, windows: bool) -> PathBuf {
     if windows {
         settings.venv.join("Lib").join("site-packages")
@@ -153,6 +166,8 @@ fn parse_python_invocation(args: &[String]) -> Option<PythonInvocation<'_>> {
     None
 }
 
+/// Match an interpreter target (`-c`, `-m`, `-` or a script path) at `index`, returning the target
+/// and how many argv entries it consumed; `None` when `index` is not a target.
 fn python_target<'a>(args: &'a [String], index: usize) -> Option<(PythonTarget<'a>, usize)> {
     let arg = args.get(index)?.as_str();
     if arg == "-c" {
@@ -179,6 +194,8 @@ fn python_target<'a>(args: &'a [String], index: usize) -> Option<(PythonTarget<'
     None
 }
 
+/// Candidate base-runtime roots for `major`/`minor`: the `home` recorded in `pyvenv.cfg` (and its
+/// parent) plus matching `cpython-X.Y*` directories under the managed `bin`.
 fn candidate_base_roots(settings: &Settings, major: &str, minor: &str) -> Vec<PathBuf> {
     let mut roots = Vec::new();
     let pyvenv = settings.venv.join("pyvenv.cfg");
@@ -240,6 +257,7 @@ fn platform_os() -> &'static str {
     "linux"
 }
 
+/// Candidate libpython paths (shared library file names) for a base root, platform-dependent.
 fn libpython_candidates(root: &Path, major: &str, minor: &str, os: &str) -> Vec<PathBuf> {
     if os == "windows" {
         vec![
@@ -266,6 +284,8 @@ fn libpython_candidates(root: &Path, major: &str, minor: &str, os: &str) -> Vec<
     }
 }
 
+/// Locate libpython in the managed runtime, returning the base root and library path; errors when
+/// no candidate exists for the requested version.
 fn find_libpython(settings: &Settings, major: &str, minor: &str) -> Result<(PathBuf, PathBuf)> {
     let mut candidates = Vec::new();
     for root in candidate_base_roots(settings, major, minor) {
@@ -280,6 +300,11 @@ fn find_libpython(settings: &Settings, major: &str, minor: &str) -> Result<(Path
     })
 }
 
+/// Run the application in-process: load the managed libpython, initialize CPython with the
+/// launcher as `sys.executable`, execute a generated bootstrap script, and return the exit code.
+///
+/// Side effects: scrubs `PYTHON*` variables in runtime mode, sets `PYTHONHOME` during
+/// initialization, verifies the installed runtime, and deliberately never unloads libpython.
 fn run_executor(settings: &Settings, args: &[String], executable: &Path) -> Result<i32> {
     if settings.config.security.is_runtime() {
         security::scrub_process_python_env();
@@ -419,6 +444,9 @@ if site_packages not in sys.path:
     ))
 }
 
+/// Generate the bootstrap script for a normal application run: resolve the entrypoint (a
+/// `module:callable` spec or a `console_scripts` name), invoke it, and record the exit code in
+/// `IVALDI_EXIT_CODE`.
 fn build_bootstrap_script(
     layout: &BootstrapLayout,
     entrypoint: &str,
@@ -476,6 +504,8 @@ os.environ["IVALDI_EXIT_CODE"] = str(exit_code)
     ))
 }
 
+/// Generate the bootstrap script that emulates a Python interpreter invocation (`-c`, `-m`, a
+/// script path or stdin), recording the resulting exit code in `IVALDI_EXIT_CODE`.
 fn build_python_bootstrap_script(
     layout: &BootstrapLayout,
     invocation: &PythonInvocation,

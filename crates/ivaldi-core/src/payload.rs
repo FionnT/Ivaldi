@@ -16,6 +16,8 @@ pub struct PayloadInfo {
     pub manifest_checksum: [u8; 32],
 }
 
+/// Serialize the payload footer: little-endian payload length, payload SHA-256, dist-manifest
+/// SHA-256, then the magic bytes.
 pub fn build_footer(
     payload_len: u64,
     checksum: &[u8; 32],
@@ -29,6 +31,7 @@ pub fn build_footer(
     footer
 }
 
+/// SHA-256 of the dist manifest file, or all zeros when the manifest is absent.
 pub fn dist_manifest_checksum(dist: &Path) -> Result<[u8; 32]> {
     let path = dist.join(crate::security::DIST_MANIFEST);
     let mut checksum = [0u8; 32];
@@ -39,6 +42,10 @@ pub fn dist_manifest_checksum(dist: &Path) -> Result<[u8; 32]> {
     Ok(checksum)
 }
 
+/// Read and validate the payload footer at the end of a launcher executable.
+///
+/// Errors when the file is too small, the magic is missing, or the recorded payload length exceeds
+/// the file. Reads only the footer; it does not verify the payload checksum.
 pub fn read_payload_info(exe: &Path) -> Result<PayloadInfo> {
     let mut file =
         File::open(exe).with_context(|| format!("could not open launcher {}", exe.display()))?;
@@ -72,6 +79,9 @@ pub fn read_payload_info(exe: &Path) -> Result<PayloadInfo> {
     })
 }
 
+/// Extract the embedded payload from `exe` into the user cache directory and return its path.
+///
+/// The payload SHA-256 is verified before extraction; the cache location falls back to `~/.cache`.
 pub fn extract_payload(exe: &Path) -> Result<PathBuf> {
     let cache_root = dirs::cache_dir()
         .or_else(|| dirs::home_dir().map(|home| home.join(".cache")))
@@ -79,6 +89,11 @@ pub fn extract_payload(exe: &Path) -> Result<PathBuf> {
     extract_payload_with_cache(exe, &cache_root)
 }
 
+/// Verify and extract the payload into `cache_root`, reusing a previously extracted copy when the
+/// cache passes [`cache_is_valid`].
+///
+/// Verifies the payload and (when present) the dist-manifest checksum, extracts via a temporary
+/// directory, and atomically renames it into place, cleaning up on failure.
 fn extract_payload_with_cache(exe: &Path, cache_root: &Path) -> Result<PathBuf> {
     let info = read_payload_info(exe)?;
     let mut file = File::open(exe)?;
@@ -167,6 +182,8 @@ fn cache_is_valid(destination: &Path, manifest_checksum: &[u8; 32]) -> bool {
     .is_ok()
 }
 
+/// Extract a gzip-compressed tar archive in memory into `destination`, rejecting absolute paths,
+/// parent-directory components and unsafe symlink targets.
 fn extract_tar_gz(bytes: &[u8], destination: &Path) -> Result<()> {
     let decoder = GzDecoder::new(bytes);
     let mut archive = tar::Archive::new(decoder);
@@ -236,6 +253,7 @@ fn extract_tar_gz(bytes: &[u8], destination: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Render the leading `length` hex characters of `bytes` for use as a cache key.
 fn hex_prefix(bytes: &[u8], length: usize) -> String {
     let mut output = String::with_capacity(length);
     for byte in bytes {

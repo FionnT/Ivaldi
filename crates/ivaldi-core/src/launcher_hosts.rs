@@ -6,6 +6,11 @@ use std::path::{Path, PathBuf};
 
 use crate::target::BuildTarget;
 
+/// Locates the launcher host binary for `target`.
+///
+/// Resolution order: `IVALDI_LAUNCHER_HOST` (host target only), a target-specific
+/// `_bin/<triple>/` copy, a local `_bin/` or Cargo `target/{release,debug}` build, the
+/// user cache, and finally a download from PyPI.
 pub fn find_launcher_host(location: &Path, target: &BuildTarget) -> Result<PathBuf> {
     if target.is_host() {
         if let Some(configured) = std::env::var_os("IVALDI_LAUNCHER_HOST") {
@@ -66,10 +71,13 @@ fn normalize_package_version(version: &str) -> String {
     }
 }
 
+/// The crate version normalized to PEP 440 (used as the PyPI package version).
 fn package_version() -> String {
     normalize_package_version(env!("CARGO_PKG_VERSION"))
 }
 
+/// Returns the cached launcher-host path for `target`, honoring
+/// `IVALDI_LAUNCHER_HOST_CACHE`.
 fn launcher_host_cache(target: &BuildTarget) -> Result<PathBuf> {
     let root = if let Some(configured) = std::env::var_os("IVALDI_LAUNCHER_HOST_CACHE") {
         PathBuf::from(configured)
@@ -85,6 +93,8 @@ fn launcher_host_cache(target: &BuildTarget) -> Result<PathBuf> {
         .join(target.launcher_host_name()))
 }
 
+/// Fetches the PyPI JSON metadata for the given `ivaldi` version, trying the test index
+/// if the primary index fails (network access).
 fn fetch_package_metadata(version: &str) -> Result<serde_json::Value> {
     let mut last_error = None;
     for base in [
@@ -109,6 +119,8 @@ fn fetch_package_metadata(version: &str) -> Result<serde_json::Value> {
     )
 }
 
+/// Selects the published wheel whose filename matches `target`'s wheel platform.
+/// Errors when no compatible wheel is published for the target.
 fn select_wheel_file<'a>(
     metadata: &'a serde_json::Value,
     target: &BuildTarget,
@@ -133,6 +145,8 @@ fn select_wheel_file<'a>(
         })
 }
 
+/// Downloads the `ivaldi` wheel for `target` from PyPI, verifies its SHA-256, and extracts
+/// the launcher host binary to `destination` (network and filesystem writes).
 fn fetch_launcher_host(target: &BuildTarget, destination: &Path) -> Result<PathBuf> {
     let version = package_version();
     let metadata = fetch_package_metadata(&version)?;

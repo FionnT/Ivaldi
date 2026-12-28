@@ -3,6 +3,7 @@ use std::path::Path;
 
 use crate::target::BuildTarget;
 
+/// Formats a JSON scalar or array as a TOML value; errors on objects and null.
 pub fn format_toml_value(value: &serde_json::Value) -> Result<String> {
     Ok(match value {
         serde_json::Value::String(value) => serde_json::to_string(value)?,
@@ -24,6 +25,7 @@ pub fn format_toml_value(value: &serde_json::Value) -> Result<String> {
     })
 }
 
+/// Quotes a TOML key only when it contains characters outside `[A-Za-z0-9_-]`.
 pub fn format_toml_key(key: &str) -> String {
     if !key.is_empty()
         && key.chars().all(|character| {
@@ -36,6 +38,9 @@ pub fn format_toml_key(key: &str) -> String {
     }
 }
 
+/// Computes the per-platform install directories (app, bin, venv, uv, python, …) as a
+/// JSON object, using `env` for `LOCALAPPDATA`/`XDG_DATA_HOME` overrides.
+/// Errors on unsupported systems.
 pub fn platform_directories(
     system: &str,
     home: &Path,
@@ -90,6 +95,8 @@ pub fn platform_directories(
     }))
 }
 
+/// Rejects absolute, `.`, or `..`-containing locations so installs stay within the user's
+/// application directory.
 pub fn check_application_location(location: &str) -> Result<()> {
     let path = Path::new(location);
     if path.is_absolute()
@@ -103,6 +110,8 @@ pub fn check_application_location(location: &str) -> Result<()> {
     Ok(())
 }
 
+/// Reports whether `app` holds an installed marker, and (when `dist/.ivaldi-wheel` exists)
+/// whether the installed wheel name still matches the bundled one.
 pub fn is_installed_paths(app: &Path, dist: &Path) -> bool {
     let marker = app.join(".ivaldi-installed");
     if !marker.is_file() {
@@ -290,6 +299,8 @@ pub struct PlatformSettings {
     pub admin: serde_json::Value,
 }
 
+/// Reads a string array from `table[key]`, returning `default` when absent and erroring
+/// on non-array or non-string values.
 fn string_array(table: &toml::Value, key: &str, default: Vec<String>) -> Result<Vec<String>> {
     match table.get(key) {
         None => Ok(default),
@@ -306,6 +317,7 @@ fn string_array(table: &toml::Value, key: &str, default: Vec<String>) -> Result<
     }
 }
 
+/// Reads an optional string from `table[key]`, erroring on non-string values.
 fn optional_string(table: &toml::Value, key: &str) -> Result<Option<String>> {
     match table.get(key) {
         None => Ok(None),
@@ -314,6 +326,8 @@ fn optional_string(table: &toml::Value, key: &str) -> Result<Option<String>> {
     }
 }
 
+/// Reads a boolean from `table[key]`, returning `default` when absent and erroring on
+/// non-boolean values.
 fn bool_value(table: &toml::Value, key: &str, default: bool) -> Result<bool> {
     match table.get(key) {
         None => Ok(default),
@@ -322,6 +336,8 @@ fn bool_value(table: &toml::Value, key: &str, default: bool) -> Result<bool> {
     }
 }
 
+/// Errors on any key in `table` not listed in `allowed`, mimicking Python keyword
+/// argument errors. Non-table values are ignored.
 fn check_keys(table: &toml::Value, allowed: &[&str], prefix: &str) -> Result<()> {
     let Some(table) = table.as_table() else {
         return Ok(());
@@ -334,6 +350,10 @@ fn check_keys(table: &toml::Value, allowed: &[&str], prefix: &str) -> Result<()>
     Ok(())
 }
 
+/// Parses `config_path` into the normalized settings JSON used by the build.
+///
+/// Validates allowed keys, required settings, security tier, targets, and admin mode for
+/// `system`; errors on missing or malformed settings.
 pub fn parse_settings_json(config_path: &Path, system: &str) -> Result<String> {
     let content = std::fs::read_to_string(config_path)?;
     let root: toml::Value = toml::from_str(&content)?;
@@ -563,6 +583,7 @@ pub fn parse_settings_json(config_path: &Path, system: &str) -> Result<String> {
     serde_json::to_string(&parsed).map_err(Into::into)
 }
 
+/// Recursively converts a TOML value into its JSON equivalent.
 fn toml_to_json(value: &toml::Value) -> Value {
     match value {
         toml::Value::String(value) => Value::String(value.clone()),
@@ -581,6 +602,8 @@ fn toml_to_json(value: &toml::Value) -> Value {
     }
 }
 
+/// Appends `values` as TOML lines under the dotted `path`, recursing into nested tables
+/// (used to render generated `ivaldi.toml` files).
 fn append_toml_table(
     lines: &mut Vec<String>,
     path: &[String],
@@ -624,6 +647,8 @@ fn append_toml_table(
     Ok(())
 }
 
+/// Writes `json_config` as an `ivaldi.toml` with a `#:schema` header to `destination`.
+/// Errors when the JSON is not an object.
 pub fn write_ivaldi_config_json(
     json_config: &str,
     destination: &Path,
@@ -644,6 +669,10 @@ pub fn write_ivaldi_config_json(
     Ok(())
 }
 
+/// Extracts `[tool.ivaldi]` from `pyproject` and writes it as `destination`.
+///
+/// Returns `false` (without writing) when the file or table is absent; returns `true`
+/// after writing the generated config.
 pub fn extract_pyproject_config_json(
     pyproject: &Path,
     destination: &Path,

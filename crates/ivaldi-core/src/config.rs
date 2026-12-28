@@ -11,6 +11,7 @@ pub enum Mode {
 }
 
 impl Mode {
+    /// Parses the `app.mode` value, defaulting to `proxy`. Errors on unknown values.
     pub fn parse(value: Option<&str>) -> Result<Self> {
         match value.unwrap_or("proxy") {
             "proxy" => Ok(Self::Proxy),
@@ -28,6 +29,7 @@ pub enum Security {
 }
 
 impl Security {
+    /// Parses `app.security`, defaulting to `default`. Errors on unknown values.
     pub fn parse(value: Option<&str>) -> Result<Self> {
         match value.unwrap_or("default") {
             "default" => Ok(Self::Default),
@@ -47,6 +49,7 @@ impl Security {
         }
     }
 
+    /// Whether the tier enables hardened build behavior (`install` or `runtime`).
     pub fn is_hardened(self) -> bool {
         !matches!(self, Self::Default)
     }
@@ -126,6 +129,7 @@ pub enum AdminMode {
 }
 
 impl AdminMode {
+    /// Whether the `phase` (`"install"` or `"run"`) requires administrator privileges.
     pub fn needs(self, phase: &str) -> bool {
         matches!(self, Self::True)
             || (matches!(self, Self::Install) && phase == "install")
@@ -193,16 +197,20 @@ const DEFAULT_UV_INSTALL_ARGS: &[&str] = &[
 
 const DEFAULT_PYTHON_INSTALL_ARGS: &[&str] = &["--no-registry", "-q", "--no-config", "--no-bin"];
 
+/// Reads and parses an `ivaldi.toml` config file from disk.
 pub fn load_config(config_file: &Path) -> Result<Config> {
     let content = std::fs::read_to_string(config_file)
         .with_context(|| format!("could not read {}", config_file.display()))?;
     parse_config(&content)
 }
 
+/// Parses config text using the current platform's section.
 pub fn parse_config(content: &str) -> Result<Config> {
     parse_config_for(content, current_platform_name())
 }
 
+/// Parses config text for an explicit `system` (Darwin/Windows/Linux), validating required
+/// settings and per-platform targets.
 fn parse_config_for(content: &str, system: &str) -> Result<Config> {
     let raw: RawConfig = toml::from_str(content).context("invalid ivaldi.toml")?;
     if raw.mode.is_some() {
@@ -319,20 +327,25 @@ fn parse_config_for(content: &str, system: &str) -> Result<Config> {
 }
 
 #[cfg(target_os = "macos")]
+/// The current platform label (`Darwin`, `Windows`, or `Linux`).
 pub fn current_platform_name() -> &'static str {
     "Darwin"
 }
 
 #[cfg(target_os = "windows")]
+/// The current platform label (`Darwin`, `Windows`, or `Linux`).
 pub fn current_platform_name() -> &'static str {
     "Windows"
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+/// The current platform label (`Darwin`, `Windows`, or `Linux`).
 pub fn current_platform_name() -> &'static str {
     "Linux"
 }
 
+/// Rejects `platform.location` values that are absolute, `.`, or contain `..`, preventing
+/// installation outside the intended application directory.
 pub fn validate_location(location: &str) -> Result<()> {
     let path = Path::new(location);
     if path.is_absolute()

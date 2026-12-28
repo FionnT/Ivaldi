@@ -20,6 +20,10 @@ pub struct Settings {
     pub python: PathBuf,
 }
 
+/// Resolve the invoking user's home directory.
+///
+/// Under sudo on unix, prefers the home of the user identified by `SUDO_UID` so installs do not
+/// land in root's home. Falls back to `dirs::home_dir()` and finally to `.`.
 pub fn home_dir() -> PathBuf {
     #[cfg(unix)]
     {
@@ -37,6 +41,7 @@ pub fn home_dir() -> PathBuf {
     dirs::home_dir().unwrap_or_else(|| PathBuf::from("."))
 }
 
+/// Look up a user's home directory in `/etc/passwd` by numeric uid.
 #[cfg(unix)]
 fn user_home_from_passwd(uid: u32) -> Option<PathBuf> {
     let passwd = std::fs::read_to_string("/etc/passwd").ok()?;
@@ -69,12 +74,17 @@ fn platform_name() -> &'static str {
     "Unsupported"
 }
 
+/// Build [`Settings`] for the current platform using the real environment.
 pub fn set_platform_home(config: Config) -> Result<Settings> {
     set_platform_home_for(config, platform_name(), &home_dir(), &|key| {
         std::env::var_os(key)
     })
 }
 
+/// Build [`Settings`] for an explicit platform, home and environment lookup.
+///
+/// Resolves per-platform app, exec, bin, venv and interpreter paths; `dist` and `location` are left
+/// empty and filled in later. Errors on unsupported platforms.
 pub(crate) fn set_platform_home_for(
     config: Config,
     system: &str,
@@ -137,6 +147,11 @@ pub(crate) fn set_platform_home_for(
     })
 }
 
+/// Create the install directories and stage the bundled dist into `settings.app/dist`, setting
+/// `settings.dist`.
+///
+/// When `clean` is set the whole app directory is removed first. The dist is copied via a temporary
+/// directory and renamed into place; errors when the bundled dist is missing.
 pub fn ensure_install_directories(
     settings: &mut Settings,
     bundled_dist: &Path,
@@ -178,6 +193,8 @@ pub fn ensure_install_directories(
     Ok(())
 }
 
+/// Recursively copy `source` into `destination`, recreating directory structure, regular files and
+/// unix symlinks (symlinks are skipped on non-unix platforms).
 pub fn copy_dir_recursive(source: &Path, destination: &Path) -> Result<()> {
     std::fs::create_dir_all(destination)?;
     for entry in std::fs::read_dir(source)? {

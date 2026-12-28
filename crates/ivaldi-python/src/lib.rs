@@ -26,10 +26,12 @@ use ivaldi_core::settings::{
 };
 use ivaldi_core::version::resolve_project_version;
 
+/// Converts a core error into a Python `ValueError` carrying its message.
 fn to_py_error(error: impl std::fmt::Display) -> PyErr {
     PyValueError::new_err(error.to_string())
 }
 
+/// Maps an [`AdminMode`] to the lowercase name exposed to Python (`"false"`, `"true"`, ...).
 fn admin_name(admin: AdminMode) -> &'static str {
     match admin {
         AdminMode::False => "false",
@@ -39,6 +41,9 @@ fn admin_name(admin: AdminMode) -> &'static str {
     }
 }
 
+/// Assembles a launcher executable at `output` from the `host` binary and `dist` payload.
+///
+/// Raises `ValueError` when the host file or payload directory is missing.
 #[pyfunction]
 fn assemble_launcher(
     host: &str,
@@ -55,11 +60,13 @@ fn assemble_launcher(
     .map_err(to_py_error)
 }
 
+/// Validates a `platform.location` value, raising `ValueError` unless it is a safe relative path.
 #[pyfunction]
 fn validate_location(location: &str) -> PyResult<()> {
     core_validate_location(location).map_err(to_py_error)
 }
 
+/// Loads the `ivaldi.toml` at `path` and returns its settings as a Python dict.
 #[pyfunction]
 fn load_config_dict(py: Python<'_>, path: &str) -> PyResult<Py<PyDict>> {
     let config = load_config(Path::new(path)).map_err(to_py_error)?;
@@ -89,6 +96,7 @@ fn load_config_dict(py: Python<'_>, path: &str) -> PyResult<Py<PyDict>> {
     Ok(result.unbind())
 }
 
+/// Resolves the platform install directories for the config at `config_path` as a Python dict.
 #[pyfunction]
 fn platform_paths(py: Python<'_>, config_path: &str) -> PyResult<Py<PyDict>> {
     let config = load_config(Path::new(config_path)).map_err(to_py_error)?;
@@ -106,6 +114,9 @@ fn platform_paths(py: Python<'_>, config_path: &str) -> PyResult<Py<PyDict>> {
     Ok(result.unbind())
 }
 
+/// Reports whether the runtime is already installed for the config at `config_path`.
+///
+/// `bundled_dist` overrides the dist directory used for the install-marker comparison.
 #[pyfunction]
 fn is_installed(config_path: &str, bundled_dist: &str) -> PyResult<bool> {
     let config = load_config(Path::new(config_path)).map_err(to_py_error)?;
@@ -114,6 +125,7 @@ fn is_installed(config_path: &str, bundled_dist: &str) -> PyResult<bool> {
     Ok(core_is_installed(&settings))
 }
 
+/// Installs the bundled runtime, using `executable` as the launcher path when provided.
 #[pyfunction]
 fn install_runtime(
     config_path: &str,
@@ -130,6 +142,7 @@ fn install_runtime(
     .map_err(to_py_error)
 }
 
+/// Removes the installed runtime for the config at `config_path`.
 #[pyfunction]
 fn uninstall(config_path: &str) -> PyResult<()> {
     let config = load_config(Path::new(config_path)).map_err(to_py_error)?;
@@ -137,11 +150,15 @@ fn uninstall(config_path: &str) -> PyResult<()> {
     core_uninstall(&settings).map_err(to_py_error)
 }
 
+/// Resolves the project version, returning `(version, used_fallback)`.
+///
+/// The flag is `true` when no version could be found and `fallback` was used.
 #[pyfunction]
 fn project_version(project: &str, dist: &str, fallback: &str) -> PyResult<(String, bool)> {
     resolve_project_version(Path::new(project), Path::new(dist), fallback).map_err(to_py_error)
 }
 
+/// Returns project-relative paths matching the `include` globs, minus any `exclude` matches.
 #[pyfunction]
 fn collect_files(
     project: &str,
@@ -151,21 +168,27 @@ fn collect_files(
     collect_relative_paths(Path::new(project), &include, &exclude).map_err(to_py_error)
 }
 
+/// Recreates the `stage` and `dist` directories and copies the project config into `dist`.
 #[pyfunction]
 fn prepare_build(project: &str, stage: &str, dist: &str) -> PyResult<()> {
     core_prepare_build(Path::new(project), Path::new(stage), Path::new(dist)).map_err(to_py_error)
 }
 
+/// Builds the project wheel with `uv` into `dist`, returning the wheel filename.
+///
+/// Records the built wheel name in `dist/.ivaldi-wheel` as a side effect.
 #[pyfunction]
 fn build_project_wheel(uv: &str, stage: &str, dist: &str) -> PyResult<String> {
     core_build_project_wheel(Path::new(uv), Path::new(stage), Path::new(dist)).map_err(to_py_error)
 }
 
+/// Returns the extras configured for the staged project, or all extras when `all_extras` is set.
 #[pyfunction]
 fn configured_extras(stage: &str, all_extras: bool) -> PyResult<Vec<String>> {
     core_get_configured_extras(Path::new(stage), all_extras).map_err(to_py_error)
 }
 
+/// Derives the executable name from `alias`, then `name`, then `project_name`, adding `.exe` on Windows.
 #[pyfunction]
 fn executable_name(
     alias: Option<&str>,
@@ -176,6 +199,7 @@ fn executable_name(
     core_get_executable_name(alias, name, project_name, is_windows)
 }
 
+/// Builds the argument list for the command that produces a dependency wheel.
 #[pyfunction]
 #[pyo3(signature = (uv, uv_build_args, uvx_build_args, requirement, dist, python_version = None))]
 fn dependency_wheel_command(
@@ -196,22 +220,28 @@ fn dependency_wheel_command(
     )
 }
 
+/// Builds the requirement string for the wheel at `wheel`, appending its extras when requested.
 #[pyfunction]
 fn wheel_requirement(wheel: &str, all_extras: bool) -> PyResult<String> {
     core_wheel_requirement(Path::new(wheel), all_extras).map_err(to_py_error)
 }
 
+/// Formats a JSON-encoded value as TOML, raising `ValueError` on invalid JSON.
 #[pyfunction]
 fn format_toml_value(json_value: &str) -> PyResult<String> {
     let value: serde_json::Value = serde_json::from_str(json_value).map_err(to_py_error)?;
     core_format_toml_value(&value).map_err(to_py_error)
 }
 
+/// Formats a key as TOML, quoting it when required.
 #[pyfunction]
 fn format_toml_key(key: &str) -> String {
     core_format_toml_key(key)
 }
 
+/// Returns the platform install directories for `system` and `home` as a JSON string.
+///
+/// Raises `ValueError` for an unsupported platform.
 #[pyfunction]
 fn platform_directories_json(
     system: &str,
@@ -224,21 +254,25 @@ fn platform_directories_json(
     serde_json::to_string(&value).map_err(to_py_error)
 }
 
+/// Validates that `location` is a safe relative application subdirectory.
 #[pyfunction]
 fn check_application_location_rs(location: &str) -> PyResult<()> {
     check_application_location(location).map_err(to_py_error)
 }
 
+/// Reports whether the install marker in `app` matches the wheel manifest in `dist`.
 #[pyfunction]
 fn is_installed_paths_rs(app: &str, dist: &str) -> bool {
     is_installed_paths(Path::new(app), Path::new(dist))
 }
 
+/// Parses and validates the config at `config_path` for `system`, returning JSON settings.
 #[pyfunction]
 fn parse_settings_json_rs(config_path: &str, system: &str) -> PyResult<String> {
     parse_settings_json(Path::new(config_path), system).map_err(to_py_error)
 }
 
+/// Writes the JSON config to `destination` as TOML with the given `schema_url` header.
 #[pyfunction]
 fn write_ivaldi_config_json_rs(
     json_config: &str,
@@ -248,6 +282,7 @@ fn write_ivaldi_config_json_rs(
     write_ivaldi_config_json(json_config, Path::new(destination), schema_url).map_err(to_py_error)
 }
 
+/// Writes `[tool.ivaldi]` from `pyproject` to `destination`, returning whether it was present.
 #[pyfunction]
 fn extract_pyproject_config_json_rs(
     pyproject: &str,
@@ -263,6 +298,7 @@ fn version() -> &'static str {
     env!("CARGO_PKG_VERSION")
 }
 
+/// Resolves the installed `ivaldi` package directory from `ivaldi.location` or its `__file__`.
 fn package_location(py: Python<'_>) -> PyResult<std::path::PathBuf> {
     let module = PyModule::import(py, "ivaldi")?;
     if let Ok(location) = module.getattr("location") {
@@ -277,6 +313,7 @@ fn package_location(py: Python<'_>) -> PyResult<std::path::PathBuf> {
         .to_path_buf())
 }
 
+/// Reads `sys.argv`, dropping the program name, to obtain CLI arguments.
 fn arguments_from_sys(py: Python<'_>) -> PyResult<Vec<String>> {
     let argv = PyModule::import(py, "sys")?
         .getattr("argv")?
@@ -284,6 +321,10 @@ fn arguments_from_sys(py: Python<'_>) -> PyResult<Vec<String>> {
     Ok(argv.into_iter().skip(1).collect())
 }
 
+/// CLI dispatcher for the `build`, `install` and `run` subcommands, returning an exit code.
+///
+/// Prints usage and returns 0 when no arguments or `-h`/`--help` are given; raises `SystemExit`
+/// for unknown commands or unexpected arguments, and `RuntimeError` when a command fails.
 #[pyfunction]
 #[pyo3(signature = (args=None))]
 fn main(py: Python<'_>, args: Option<Vec<String>>) -> PyResult<i32> {
@@ -323,6 +364,7 @@ fn main(py: Python<'_>, args: Option<Vec<String>>) -> PyResult<i32> {
     )))
 }
 
+/// Builds the package located by [`package_location`], raising `RuntimeError` on failure.
 #[pyfunction]
 fn build(py: Python<'_>) -> PyResult<()> {
     let location = package_location(py)?;
@@ -330,6 +372,7 @@ fn build(py: Python<'_>) -> PyResult<()> {
     Ok(())
 }
 
+/// Installs the runtime for the package located by [`package_location`], raising `RuntimeError` on failure.
 #[pyfunction]
 fn install(py: Python<'_>) -> PyResult<()> {
     let location = package_location(py)?;
@@ -337,6 +380,7 @@ fn install(py: Python<'_>) -> PyResult<()> {
     Ok(())
 }
 
+/// Runs the installed application with `sys.argv`, returning its exit code.
 #[pyfunction]
 fn run(py: Python<'_>) -> PyResult<i32> {
     let location = package_location(py)?;
@@ -344,6 +388,9 @@ fn run(py: Python<'_>) -> PyResult<i32> {
         .map_err(|error| PyRuntimeError::new_err(error.to_string()))
 }
 
+/// Runs the application entry point, returning its exit code.
+///
+/// `executable`, a path-like object, overrides the launcher path used during installation.
 #[pyfunction]
 #[pyo3(signature = (args=None, executable=None))]
 fn application(
@@ -370,6 +417,7 @@ fn application(
     Ok(code.into_pyobject(py)?.into_any().unbind())
 }
 
+/// Registers the functions of the `_ivaldi` extension module.
 #[pymodule]
 fn _ivaldi(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(assemble_launcher, m)?)?;
