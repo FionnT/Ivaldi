@@ -2,7 +2,7 @@
 
 Ivaldi turns a Python project into a platform-specific, one-file native launcher. The launcher embeds the project wheel and configuration, installs a UV-managed Python environment on first run, and forwards later invocations to the installed application.
 
-[![Contributions Welcome](https://img.shields.io/badge/contributions-welcome-brightgreen.svg?style=flat)](https://github.com/FionnT/ivaldi/issues) | [![Code Quality and Tests](https://github.com/FionnT/Ivaldi/actions/workflows/code_quality.yaml/badge.svg)](https://github.com/FionnT/Ivaldi/actions/workflows/code_quality.yaml) [![Python coverage](https://github.com/FionnT/Ivaldi/raw/coverage-badges/python-coverage.svg)](https://github.com/FionnT/ivaldi/tree/coverage-badges) [![Rust coverage](https://github.com/FionnT/Ivaldi/raw/coverage-badges/rust-coverage.svg)](https://github.com/FionnT/ivaldi/tree/coverage-badges)
+[![Contributions Welcome](https://img.shields.io/badge/contributions-welcome-brightgreen.svg?style=flat)](https://github.com/FionnT/ivaldi/issues) | [![Code Quality and Tests](https://github.com/FionnT/Ivaldi/actions/workflows/code_quality.yaml/badge.svg)](https://github.com/FionnT/Ivaldi/actions/workflows/code_quality.yaml) [![Python coverage](https://github.com/FionnT/Ivaldi/raw/coverage-badges/python-coverage.svg)](https://github.com/FionnT/ivaldi/tree/coverage-badges) [![Rust coverage](https://github.com/FionnT/Ivaldi/raw/coverage-badges/rust-coverage.svg)](https://github.com/FionnT/ivaldi/tree/coverage-badges) [![Publish to PyPI](https://github.com/FionnT/Ivaldi/actions/workflows/ivaldi.yaml/badge.svg)](https://github.com/FionnT/Ivaldi/actions/workflows/ivaldi.yaml)
 
 ## Usage
 
