@@ -17,16 +17,24 @@ permissions:
   contents: read
 
 jobs:
-  build-linux:
-    name: Build Linux wheels
+  build-wheels:
+    name: Build release wheels
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ inputs.release_tag }}
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
-          python-version: "3.12"
+          context: .
+          file: build/toolchain.Dockerfile
+          platforms: linux/amd64
+          load: true
+          provenance: false
+          tags: ivaldi-toolchain:latest
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -36,22 +44,49 @@ jobs:
           restore-keys: |
             Linux-wheels-
       - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
-      - name: Set version from release tag
+      - name: Build and verify wheels
         shell: bash
         env:
           RELEASE_TAG: ${{ inputs.release_tag }}
           VERSION_SUFFIX: ${{ inputs.version_suffix }}
-        run: python scripts/set_version.py "${RELEASE_TAG}${VERSION_SUFFIX}"
-      - name: Build and verify Linux wheels
-        shell: bash
-        run: python build/build.py --group linux --verify --smoke
+        run: |
+          mkdir -p "$HOME/.cargo/registry" "$HOME/.cargo/git"
+          cleanup() {
+            rc=$?
+            sudo chown -R "$(id -u):$(id -g)" "$PWD" "$HOME/.cargo/registry" "$HOME/.cargo/git" || true
+            exit $rc
+          }
+          trap cleanup EXIT
+          docker run --rm \
+            --volume "$PWD:$PWD" \
+            --workdir "$PWD" \
+            --volume /var/run/docker.sock:/var/run/docker.sock \
+            --volume "$HOME/.cargo/registry:/usr/local/cargo/registry" \
+            --volume "$HOME/.cargo/git:/usr/local/cargo/git" \
+            --env RELEASE_TAG \
+            --env VERSION_SUFFIX \
+            ivaldi-toolchain:latest \
+            bash -c 'python3 scripts/set_version.py "${RELEASE_TAG}${VERSION_SUFFIX}" && python3 build/build.py --verify --smoke'
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: wheels-linux
-          path: build/dist/**/*.whl
+          path: build/dist/linux-*/**/*.whl
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: wheels-macos
+          path: build/dist/macos-*/**/*.whl
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: wheels-windows-x64
+          path: build/dist/windows-x86_64/**/*.whl
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: wheels-windows-arm64
+          path: build/dist/windows-aarch64/**/*.whl
 
-  build-macos:
-    name: Build macOS wheels
+  smoke-macos:
+    name: Smoke test macOS wheels
+    needs: build-wheels
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -60,42 +95,26 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
-      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
-        with:
-          toolchain: stable
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-          key: macOS-wheels-${{ hashFiles('Cargo.lock') }}
-          restore-keys: |
-            macOS-wheels-
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: "0.14.0"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: wheels-macos
+          path: smoke-wheels
       - name: Ensure Rosetta 2
         shell: bash
         run: |
           if ! /usr/bin/arch -x86_64 /usr/bin/true >/dev/null 2>&1; then
             sudo softwareupdate --install-rosetta --agree-to-license
           fi
-      - name: Set version from release tag
+      - name: Smoke test macOS wheels
         shell: bash
-        env:
-          RELEASE_TAG: ${{ inputs.release_tag }}
-          VERSION_SUFFIX: ${{ inputs.version_suffix }}
-        run: python scripts/set_version.py "${RELEASE_TAG}${VERSION_SUFFIX}"
-      - name: Build and verify macOS wheels
-        shell: bash
-        run: python build/build.py --group macos --verify --smoke
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: wheels-macos
-          path: build/dist/**/*.whl
+        run: python build/verify.py --wheel-dir smoke-wheels --smoke
 
-  build-windows-x64:
-    name: Build Windows x64 wheels
+  smoke-windows-x64:
+    name: Smoke test Windows x64 wheels
+    needs: build-wheels
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -104,36 +123,20 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
-      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
-        with:
-          toolchain: stable
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-          key: Windows-x64-wheels-${{ hashFiles('Cargo.lock') }}
-          restore-keys: |
-            Windows-x64-wheels-
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: "0.14.0"
-      - name: Set version from release tag
-        shell: bash
-        env:
-          RELEASE_TAG: ${{ inputs.release_tag }}
-          VERSION_SUFFIX: ${{ inputs.version_suffix }}
-        run: python scripts/set_version.py "${RELEASE_TAG}${VERSION_SUFFIX}"
-      - name: Build and verify Windows x64 wheels
-        shell: bash
-        run: python build/build.py --group windows-x64 --verify --smoke
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: wheels-windows-x64
-          path: build/dist/**/*.whl
+          path: smoke-wheels
+      - name: Smoke test Windows x64 wheels
+        shell: bash
+        run: python build/verify.py --wheel-dir smoke-wheels --smoke
 
-  build-windows-arm64:
-    name: Build Windows ARM64 wheels
+  smoke-windows-arm64:
+    name: Smoke test Windows ARM64 wheels
+    needs: build-wheels
     runs-on: windows-11-arm
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -142,30 +145,13 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
-      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
-        with:
-          toolchain: stable
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-          key: Windows-arm64-wheels-${{ hashFiles('Cargo.lock') }}
-          restore-keys: |
-            Windows-arm64-wheels-
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: "0.14.0"
-      - name: Set version from release tag
-        shell: bash
-        env:
-          RELEASE_TAG: ${{ inputs.release_tag }}
-          VERSION_SUFFIX: ${{ inputs.version_suffix }}
-        run: python scripts/set_version.py "${RELEASE_TAG}${VERSION_SUFFIX}"
-      - name: Build and verify Windows ARM64 wheels
-        shell: bash
-        run: python build/build.py --group windows-arm64 --verify --smoke
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: wheels-windows-arm64
-          path: build/dist/**/*.whl
+          path: smoke-wheels
+      - name: Smoke test Windows ARM64 wheels
+        shell: bash
+        run: python build/verify.py --wheel-dir smoke-wheels --smoke

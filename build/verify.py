@@ -17,7 +17,7 @@ BUILD_DIR = Path(__file__).resolve().parent
 ROOT = BUILD_DIR.parent
 sys.path.insert(0, str(BUILD_DIR))
 
-from manifest import BuildSpec, Manifest
+from manifest import BuildSpec, Manifest, host_os
 
 ELF_MACHINE = {
     "x86_64": 62,
@@ -35,6 +35,11 @@ PE_MACHINE = {
     "x86": 0x14C,
     "x86_64": 0x8664,
     "aarch64": 0xAA64,
+}
+
+MACHO_CPU_TYPE = {
+    "x86_64": 0x01000007,
+    "aarch64": 0x0100000C,
 }
 
 
@@ -67,6 +72,12 @@ def pe_machine(data: bytes) -> int:
     if len(data) < pe_offset + 6 or data[pe_offset : pe_offset + 4] != b"PE\0\0":
         raise RuntimeError("file has an invalid PE header")
     return struct.unpack_from("<H", data, pe_offset + 4)[0]
+
+
+def macho_cpu_type(data: bytes) -> int:
+    if len(data) < 8 or data[:4] not in {b"\xcf\xfa\xed\xfe", b"\xce\xfa\xed\xfe"}:
+        raise RuntimeError("file is not a little-endian Mach-O binary")
+    return struct.unpack_from("<I", data, 4)[0]
 
 
 def require_member(archive: zipfile.ZipFile, prefix: str, suffix: str) -> str:
@@ -105,6 +116,12 @@ def inspect_wheel(wheel: Path, spec: BuildSpec) -> None:
                 machine = elf_machine(archive.read(launcher)[:64])
                 if machine != expected_machine:
                     raise RuntimeError(f"{launcher} has ELF machine {machine}; expected {expected_machine} for {spec.target.architecture}")
+        elif spec.target.os == "macos":
+            expected_cpu_type = MACHO_CPU_TYPE.get(spec.target.architecture)
+            if expected_cpu_type is not None:
+                cpu_type = macho_cpu_type(archive.read(launcher)[:32])
+                if cpu_type != expected_cpu_type:
+                    raise RuntimeError(f"{launcher} has Mach-O CPU type 0x{cpu_type:x}; expected 0x{expected_cpu_type:x} for {spec.target.architecture}")
         elif spec.target.os == "windows":
             expected_machine = PE_MACHINE.get(spec.target.architecture)
             if expected_machine is not None:
@@ -229,29 +246,63 @@ PYTHONPATH=/tmp/ivaldi-ft "$FT" -c 'import sysconfig; assert sysconfig.get_confi
     )
 
 
+def discover_wheels(directory: Path, manifest: Manifest) -> list[tuple[Path, BuildSpec]]:
+    wheels = sorted(directory.rglob("*.whl"))
+    if not wheels:
+        raise RuntimeError(f"no wheels found in {directory}")
+    specs = list(manifest.specs_for())
+    discovered: list[tuple[Path, BuildSpec]] = []
+    for wheel in wheels:
+        matches = [spec for spec in specs if wheel.name.endswith(f"-{spec.expected_platform_tag}.whl")]
+        if len(matches) != 1:
+            raise RuntimeError(f"could not match wheel {wheel.name} to exactly one target in targets.toml")
+        discovered.append((wheel.resolve(), matches[0]))
+    return discovered
+
+
+def verify_wheel(wheel: Path, spec: BuildSpec, *, smoke: bool) -> None:
+    inspect_wheel(wheel, spec)
+    print(f"Wheel tags, contents, and binary architecture are correct for {spec.id}")
+
+    if smoke:
+        if spec.target.build == "cross":
+            smoke_container(wheel, spec)
+            print(f"Target smoke test passed for {spec.id}")
+        elif spec.target.os == host_os():
+            smoke_native(wheel, spec)
+            print(f"Target smoke test passed for {spec.id}")
+        else:
+            print(f"Skipping smoke test for {spec.id}: {spec.target.os} wheel cannot run on {host_os()}")
+
+
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--wheel", required=True)
-    parser.add_argument("--target-id", required=True)
+    parser.add_argument("--wheel")
+    parser.add_argument("--wheel-dir")
+    parser.add_argument("--target-id")
     parser.add_argument("--smoke", action="store_true")
-    return parser.parse_args()
+    args = parser.parse_args()
+    if bool(args.wheel) == bool(args.wheel_dir):
+        parser.error("specify exactly one of --wheel or --wheel-dir")
+    if args.wheel and not args.target_id:
+        parser.error("--target-id is required with --wheel")
+    if args.wheel_dir and args.target_id:
+        parser.error("--target-id cannot be used with --wheel-dir")
+    return args
 
 
 def main() -> int:
     args = parse_args()
     manifest = Manifest.load(ROOT / "targets.toml")
-    target = manifest.target(args.target_id)
-    spec = BuildSpec(target=target)
 
-    inspect_wheel(Path(args.wheel).resolve(), spec)
-    print(f"Wheel tags, contents, and binary architecture are correct for {spec.id}")
+    if args.wheel_dir:
+        wheels = discover_wheels(Path(args.wheel_dir), manifest)
+    else:
+        target = manifest.target(args.target_id)
+        wheels = [(Path(args.wheel).resolve(), BuildSpec(target=target))]
 
-    if args.smoke:
-        if spec.target.build == "cross":
-            smoke_container(Path(args.wheel).resolve(), spec)
-        else:
-            smoke_native(Path(args.wheel).resolve(), spec)
-        print(f"Target smoke test passed for {spec.id}")
+    for wheel, spec in wheels:
+        verify_wheel(wheel, spec, smoke=args.smoke)
 
     return 0
 
