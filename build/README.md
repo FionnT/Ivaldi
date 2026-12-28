@@ -109,9 +109,9 @@ pipeline:
 1. Cross-compiles `ivaldi-launcher` on the host with `cargo-zigbuild`,
    targeting the glibc baseline from the wheel's manylinux tag (for example
    `.2.28`) or the target musl triple.
-2. Pulls a target-specific image from the official manylinux or musllinux base
-   image declared by the target. The image supplies the target libc, Python,
-   and auditwheel; no Rust toolchain is installed inside it.
+2. Uses the official manylinux or musllinux image declared by the target
+   directly (no derived `docker build`). The image supplies the target libc,
+   Python, and auditwheel; no Rust toolchain is installed inside it.
 3. Creates a clean staging tree containing the Python package and only the
    launcher/CLI binary for that target.
 4. Runs `build/wheel_builder.py` and `auditwheel repair` inside the target
@@ -152,11 +152,14 @@ smoke jobs download those artifacts and run `build/verify.py --wheel-dir
 
 For each target the pipeline builds the launcher once, then packages it from
 the same staging tree and Cargo target directory. Native builds use
-`build/native-target/`; cross builds share `build/cross-target/` so host build
-scripts and proc macros are reused across targets. The toolchain image
-pre-warms Zig's musl cache, and the workflow caches the Cargo registry and
-cross target directory. Use `--clean` to remove generated work, native target,
-cross target, and wheel directories.
+`build/native-target/`; cross builds share `build/cross-target/`. Linux glibc
+targets are compiled in one `cargo-zigbuild` invocation, musl targets in a
+second, and Windows targets in one `cargo-xwin` invocation, so Cargo can reuse
+host build scripts and proc macros across those targets. Cargo still compiles
+each target triple's dependency graph separately. The toolchain image pre-warms
+Zig's musl cache, and the workflow caches the Cargo registry and cross target
+directory. Use `--clean` to remove generated work, native target, cross target,
+and wheel directories.
 
 ## Outputs
 

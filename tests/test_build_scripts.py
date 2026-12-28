@@ -82,6 +82,42 @@ def test_zig_target_pins_glibc_baseline_and_keeps_musl_triple():
     assert build_pipeline.zig_target(manifest.target("linux-musl-aarch64")) == "aarch64-unknown-linux-musl"
 
 
+def test_zig_build_combines_targets_into_one_cargo_invocation(monkeypatch, temp_path):
+    spec = importlib.util.spec_from_file_location("ivaldi_build_pipeline", ROOT / "build" / "build.py")
+    assert spec is not None and spec.loader is not None
+    build_pipeline = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(build_pipeline)
+    manifest = Manifest.load(ROOT / "targets.toml")
+    targets = [manifest.target("linux-glibc-x86_64"), manifest.target("linux-glibc-aarch64")]
+    stage = temp_path / "stage"
+    stage.mkdir()
+    target_dir = temp_path / "cross-target"
+
+    monkeypatch.setattr(build_pipeline, "BUILD_DIR", temp_path)
+    monkeypatch.setattr(build_pipeline, "require_cargo_zigbuild", lambda: "cargo-zigbuild")
+    monkeypatch.setattr(build_pipeline, "ensure_rust_target", lambda rust_target: None)
+
+    commands: list[list[str]] = []
+
+    def fake_run(command, *, cwd=None, env=None):
+        commands.append(command)
+        for target in targets:
+            launcher = target_dir / target.rust_target / "release" / target.launcher_host_name
+            launcher.parent.mkdir(parents=True, exist_ok=True)
+            launcher.write_bytes(b"")
+
+    monkeypatch.setattr(build_pipeline, "run", fake_run)
+
+    launchers = build_pipeline.build_launchers_zig(targets, stage, {})
+
+    assert len(commands) == 1
+    command = commands[0]
+    assert command.count("--target") == 2
+    assert "x86_64-unknown-linux-gnu.2.28" in command
+    assert "aarch64-unknown-linux-gnu.2.28" in command
+    assert set(launchers) == {"linux-glibc-x86_64", "linux-glibc-aarch64"}
+
+
 def test_manifest_generates_generic_platform_wheel_tags():
     manifest = Manifest.load(ROOT / "targets.toml")
     target = manifest.target("linux-glibc-aarch64")
