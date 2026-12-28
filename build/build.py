@@ -213,17 +213,18 @@ def build_native_group(
     target = specs[0].target
     host = host_rust_target()
     cross_arch_windows = target.os == "windows" and target.architecture == "x86" and "windows" in host
-    if target.rust_target != host and not cross_arch_windows:
+    cross_arch_macos = target.os == "macos" and target.rust_target != host and "apple-darwin" in host
+    if target.rust_target != host and not (cross_arch_windows or cross_arch_macos):
         raise RuntimeError(f"target {target.id} is marked native but requested {target.rust_target} on a {host} host")
 
     cargo = shutil.which("cargo")
     if cargo is None:
         raise RuntimeError("cargo was not found")
 
-    if cross_arch_windows:
+    if cross_arch_windows or cross_arch_macos:
         rustup = shutil.which("rustup")
         if rustup is None:
-            raise RuntimeError("rustup is required to add the 32-bit Windows Rust target")
+            raise RuntimeError(f"rustup is required to add the {target.rust_target} Rust target")
         run([rustup, "target", "add", target.rust_target])
 
     stage = prepare_stage(target.id)

@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import platform
 import shutil
 import struct
 import subprocess
@@ -146,6 +147,10 @@ def smoke_native(wheel: Path, spec: BuildSpec) -> None:
     env = os.environ.copy()
     if spec.target.os == "windows" and spec.target.architecture == "x86":
         env["UV_PYTHON_ARCH"] = "x86"
+    elif spec.target.os == "macos" and spec.target.architecture == "x86_64" and platform.machine().lower() == "arm64":
+        # Build the macOS wheel set on the arm64 runner, then run the x86_64
+        # wheel with an x86_64 managed Python under Rosetta 2.
+        env["UV_PYTHON_ARCH"] = "x86_64"
 
     venv = BUILD_DIR / "work" / f"{spec.safe_name}-smoke"
     python = install_wheel_venv(uv, venv, "python3.11", wheel, env)

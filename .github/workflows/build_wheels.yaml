@@ -17,27 +17,52 @@ permissions:
   contents: read
 
 jobs:
-  prepare-matrix:
-    name: Prepare release target matrix
+  build-linux:
+    name: Build Linux wheels
     runs-on: ubuntu-latest
-    outputs:
-      matrix: ${{ steps.matrix.outputs.matrix }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ inputs.release_tag }}
-      - name: Compute required targets
-        id: matrix
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: Linux-wheels-${{ hashFiles('Cargo.lock') }}
+          restore-keys: |
+            Linux-wheels-
+      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+      - name: Set version from release tag
         shell: bash
-        run: echo "matrix=$(python3 build/release_matrix.py)" >> "$GITHUB_OUTPUT"
+        env:
+          RELEASE_TAG: ${{ inputs.release_tag }}
+          VERSION_SUFFIX: ${{ inputs.version_suffix }}
+        run: python scripts/set_version.py "${RELEASE_TAG}${VERSION_SUFFIX}"
+      - name: Build and verify Linux wheels
+        shell: bash
+        run: |
+          python build/build.py \
+            --target linux-glibc-x86_64 \
+            --target linux-glibc-aarch64 \
+            --target linux-musl-x86_64 \
+            --target linux-musl-aarch64 \
+            --target linux-glibc-armv7l \
+            --target linux-glibc-ppc64le \
+            --target linux-glibc-s390x \
+            --target linux-glibc-riscv64 \
+            --verify --smoke
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: wheels-linux
+          path: build/dist/**/*.whl
 
-  build-wheels:
-    name: Build ${{ matrix.target }}
-    needs: prepare-matrix
-    strategy:
-      fail-fast: false
-      matrix: ${{ fromJSON(needs.prepare-matrix.outputs.matrix) }}
-    runs-on: ${{ matrix.runner }}
+  build-macos:
+    name: Build macOS wheels
+    runs-on: macos-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -46,7 +71,6 @@ jobs:
         with:
           python-version: "3.12"
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
-        if: matrix.build == 'native'
         with:
           toolchain: stable
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -54,13 +78,58 @@ jobs:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
-          key: ${{ runner.os }}-${{ matrix.target }}-wheels-${{ hashFiles('Cargo.lock') }}
+          key: macOS-wheels-${{ hashFiles('Cargo.lock') }}
           restore-keys: |
-            ${{ runner.os }}-${{ matrix.target }}-wheels-
-      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
-        if: matrix.qemu
+            macOS-wheels-
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
-        if: matrix.build == 'native'
+        with:
+          version: "0.14.0"
+      - name: Ensure Rosetta 2
+        shell: bash
+        run: |
+          if ! /usr/bin/arch -x86_64 /usr/bin/true >/dev/null 2>&1; then
+            sudo softwareupdate --install-rosetta --agree-to-license
+          fi
+      - name: Set version from release tag
+        shell: bash
+        env:
+          RELEASE_TAG: ${{ inputs.release_tag }}
+          VERSION_SUFFIX: ${{ inputs.version_suffix }}
+        run: python scripts/set_version.py "${RELEASE_TAG}${VERSION_SUFFIX}"
+      - name: Build and verify macOS wheels
+        shell: bash
+        run: |
+          python build/build.py \
+            --target macos-aarch64 \
+            --target macos-x86_64 \
+            --verify --smoke
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: wheels-macos
+          path: build/dist/**/*.whl
+
+  build-windows-x64:
+    name: Build Windows x64/x86 wheels
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.release_tag }}
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: stable
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: Windows-x64-wheels-${{ hashFiles('Cargo.lock') }}
+          restore-keys: |
+            Windows-x64-wheels-
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: "0.14.0"
       - name: Set version from release tag
@@ -69,18 +138,55 @@ jobs:
           RELEASE_TAG: ${{ inputs.release_tag }}
           VERSION_SUFFIX: ${{ inputs.version_suffix }}
         run: python scripts/set_version.py "${RELEASE_TAG}${VERSION_SUFFIX}"
-      - name: Build and verify target wheels
+      - name: Build and verify Windows x64/x86 wheels
         shell: bash
-        env:
-          TARGET: ${{ matrix.target }}
-          SMOKE: ${{ matrix.smoke }}
         run: |
-          args=(--target "$TARGET" --verify)
-          if [ "$SMOKE" = "true" ]; then
-            args+=(--smoke)
-          fi
-          python build/build.py "${args[@]}"
+          python build/build.py \
+            --target windows-x86_64 \
+            --target windows-x86 \
+            --verify --smoke
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: wheels-${{ matrix.target }}
+          name: wheels-windows-x64
+          path: build/dist/**/*.whl
+
+  build-windows-arm64:
+    name: Build Windows ARM64 wheels
+    runs-on: windows-11-arm
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.release_tag }}
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: stable
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: Windows-arm64-wheels-${{ hashFiles('Cargo.lock') }}
+          restore-keys: |
+            Windows-arm64-wheels-
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.14.0"
+      - name: Set version from release tag
+        shell: bash
+        env:
+          RELEASE_TAG: ${{ inputs.release_tag }}
+          VERSION_SUFFIX: ${{ inputs.version_suffix }}
+        run: python scripts/set_version.py "${RELEASE_TAG}${VERSION_SUFFIX}"
+      - name: Build and verify Windows ARM64 wheels
+        shell: bash
+        run: |
+          python build/build.py \
+            --target windows-aarch64 \
+            --verify --smoke
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: wheels-windows-arm64
           path: build/dist/**/*.whl
