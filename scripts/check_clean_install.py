@@ -98,9 +98,9 @@ def main() -> int:
         )
         target = host_target()
         sections = {
-            "darwin": 'location = "com.example.ivaldi-clean-install"\nalias = "clean-demo"\nadd_to_path = false\nadmin = false\n',
-            "linux": 'location = "ivaldi-clean-install"\nalias = "clean-demo"\nadd_to_path = false\nadmin = false\n',
-            "windows": 'location = "IvaldiCleanInstall"\nalias = "clean-demo"\nadd_to_path = false\nadmin = false\n',
+            "darwin": f'location = "com.example.ivaldi-clean-install-{target}"\nalias = "clean-demo"\nadd_to_path = false\nadmin = false\n',
+            "linux": f'location = "ivaldi-clean-install-{target}"\nalias = "clean-demo"\nadd_to_path = false\nadmin = false\n',
+            "windows": f'location = "IvaldiCleanInstall-{target}"\nalias = "clean-demo"\nadd_to_path = false\nadmin = false\n',
         }
         sections[platform.system().lower()] += f'targets = ["{target}"]\n'
         (project / "ivaldi.toml").write_text(
