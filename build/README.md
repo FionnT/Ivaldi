@@ -28,11 +28,12 @@ omitted.
 
 ## Prerequisites
 
-The release workflow builds the toolchain image from
-`build/toolchain.Dockerfile` and caches its layers with the GitHub Actions
-Docker cache. It contains Rust, rustup targets from `targets.toml`,
-`cargo-zigbuild`, Zig, `cargo-xwin`, Clang/LLD, the macOS SDK, and the Docker
-CLI.
+The `toolchain_image` workflow builds `build/toolchain.Dockerfile` and
+publishes it to the GitHub Container Registry as
+`ghcr.io/<owner>/ivaldi:rust-cross-platform-compiler`. The release workflow
+pulls that image instead of building it. It contains Rust, rustup targets from
+`targets.toml`, `cargo-zigbuild`, Zig, `cargo-xwin` with its MSVC CRT/SDK
+cache, Clang/LLD, the macOS SDK, and the Docker CLI.
 
 For local builds you need:
 
@@ -149,10 +150,11 @@ smoke jobs download those artifacts and run `build/verify.py --wheel-dir
 
 For each target the pipeline builds the launcher once, then packages it from
 the same staging tree and Cargo target directory. Native builds use
-`build/native-target/`; cross builds use `build/cross-target/`. The toolchain
-image pre-warms Zig's musl cache, and the workflow caches the Cargo registry.
-Use `--clean` to remove generated work, native target, cross target, and wheel
-directories.
+`build/native-target/`; cross builds share `build/cross-target/` so host build
+scripts and proc macros are reused across targets. The toolchain image
+pre-warms Zig's musl cache, and the workflow caches the Cargo registry and
+cross target directory. Use `--clean` to remove generated work, native target,
+cross target, and wheel directories.
 
 ## Outputs
 

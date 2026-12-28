@@ -6,6 +6,7 @@ on:
     types: [published]
 permissions:
   contents: read
+  packages: read
 jobs:
   build-wheels:
     if: ${{ github.event.release.prerelease == true }}
