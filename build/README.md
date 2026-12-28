@@ -5,8 +5,9 @@ This directory contains the local implementation of the Ivaldi wheel policy in
 `py3-none-<platform>` wheel containing the native launcher/CLI binary and the
 pure-Python package shim. The shim invokes the bundled binary through the
 hidden `__api` (JSON API) and `__application` CLI commands. Linux wheels are
-built inside matching manylinux/musllinux userspace containers; macOS/Windows
-wheels are built on their host platforms.
+built inside matching manylinux/musllinux userspace containers. macOS wheels
+are cross-compiled on the arm64 macOS runner, and Windows wheels are built on
+Windows runners.
 
 This pipeline builds the Ivaldi package wheel itself; `targets.toml` controls
 which Ivaldi wheel targets are produced. It is separate from `ivaldi build`,
@@ -19,10 +20,10 @@ launcher and builds a platform-tagged wheel with the same wheel builder. On
 glibc Linux, source-built wheels use the truthful `linux_<arch>` tag rather
 than claiming manylinux compatibility.
 
-Required targets are built by the release workflow through
-`build/release_matrix.py`. Targets that cannot currently satisfy Ivaldi's
-runtime or PyPI requirements are documented under `[[excluded]]` in the
-manifest instead of being silently omitted.
+Required targets are built by the release workflow in four grouped jobs
+(Linux, macOS, Windows x64/x86, and Windows ARM64). Targets that cannot
+currently satisfy Ivaldi's runtime or PyPI requirements are documented under
+`[[excluded]]` in the manifest instead of being silently omitted.
 
 ## Prerequisites
 
@@ -110,8 +111,12 @@ in proxy mode or loads its `libpython` in executor mode.
 Targets that cannot provide Ivaldi's runtime or publishable wheel tags are
 recorded under `[[excluded]]` in `targets.toml` with their concrete blockers.
 
-`build/release_matrix.py` converts the required targets into the GitHub Actions
-matrix used by the release workflow.
+The release workflow runs `build/build.py` once per platform group. The Linux
+job builds all Linux targets in their target containers (using QEMU for
+non-x86_64 targets). The macOS job cross-compiles both architectures on the
+arm64 runner and smoke-tests the x86_64 wheel through Rosetta 2. The Windows
+x64 job also cross-compiles the 32-bit x86 target, while Windows ARM64 runs
+natively on the ARM runner.
 
 ## Reusing build work
 

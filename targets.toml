@@ -92,36 +92,6 @@ build = "native"
 # Additional architectures. These are attempted rather than assumed
 # unsupported; a target leaves this section only after a requirement has been
 # shown to fail or its wheel and runtime checks pass.
-[[targets]]
-id = "linux-glibc-armv7l"
-os = "linux"
-architecture = "armv7l"
-environment = "glibc"
-rust_target = "armv7-unknown-linux-gnueabihf"
-wheel_platform = "manylinux_2_31_armv7l"
-container_image = "quay.io/pypa/manylinux_2_31_armv7l"
-build = "cross"
-
-[[targets]]
-id = "linux-glibc-ppc64le"
-os = "linux"
-architecture = "ppc64le"
-environment = "glibc"
-rust_target = "powerpc64le-unknown-linux-gnu"
-wheel_platform = "manylinux_2_28_ppc64le"
-container_image = "quay.io/pypa/manylinux_2_28_ppc64le"
-build = "cross"
-
-[[targets]]
-id = "linux-glibc-s390x"
-os = "linux"
-architecture = "s390x"
-environment = "glibc"
-rust_target = "s390x-unknown-linux-gnu"
-wheel_platform = "manylinux_2_28_s390x"
-container_image = "quay.io/pypa/manylinux_2_28_s390x"
-build = "cross"
-
 # Uses the official manylinux_2_39 riscv64 image, which PyPA currently marks alpha.
 [[targets]]
 id = "linux-glibc-riscv64"
@@ -133,15 +103,37 @@ wheel_platform = "manylinux_2_39_riscv64"
 container_image = "quay.io/pypa/manylinux_2_39_riscv64"
 build = "cross"
 
-# Built on a Windows x64 host with the i686 MSVC target and 32-bit Python; tested under WOW64.
+# Not supported, but you can build from source.
+[[excluded]]
+id = "linux-glibc-ppc64le"
+os = "linux"
+architecture = "ppc64le"
+environment = "glibc"
+rust_target = "powerpc64le-unknown-linux-gnu"
+wheel_platform = "manylinux_2_28_ppc64le"
+container_image = "quay.io/pypa/manylinux_2_28_ppc64le"
+build = "cross"
+
+[[excluded]]
+id = "linux-glibc-s390x"
+os = "linux"
+architecture = "s390x"
+environment = "glibc"
+rust_target = "s390x-unknown-linux-gnu"
+wheel_platform = "manylinux_2_28_s390x"
+container_image = "quay.io/pypa/manylinux_2_28_s390x"
+build = "cross"
+
+# Deprecated
+[[excluded]]
+id = "linux-glibc-armv7l"
+rust_target = "armv7-unknown-linux-gnueabihf"
+reason = "Legacy platform"
+
 [[targets]]
 id = "windows-x86"
-os = "windows"
-architecture = "x86"
-environment = "windows"
 rust_target = "i686-pc-windows-msvc"
-wheel_platform = "win32"
-build = "native"
+reason = "Legacy platform"
 
 # Platform classes where a Rust target exists but Ivaldi's core operation cannot
 # be provided. CPU architectures are not listed here merely because runners or
@@ -158,12 +150,20 @@ reason = "Browser sandboxes cannot launch arbitrary native executables."
 
 [[excluded]]
 id = "ios"
-rust_targets = ["aarch64-apple-ios", "aarch64-apple-ios-sim", "x86_64-apple-ios"]
+rust_targets = [
+  "aarch64-apple-ios",
+  "aarch64-apple-ios-sim",
+  "x86_64-apple-ios",
+]
 reason = "iOS does not allow an application to launch arbitrary native executables."
 
 [[excluded]]
 id = "android"
-rust_targets = ["aarch64-linux-android", "armv7-linux-androideabi", "x86_64-linux-android"]
+rust_targets = [
+  "aarch64-linux-android",
+  "armv7-linux-androideabi",
+  "x86_64-linux-android",
+]
 reason = "There is no standard PyPI wheel installation and native-executable launching model for this project on Android; supporting it requires a separate integration."
 
 [[excluded]]
@@ -188,5 +188,10 @@ reason = "There is no official manylinux ppc64 image, no uv Python runtime, and 
 
 [[excluded]]
 id = "linux-musl-secondary"
-rust_targets = ["armv7-unknown-linux-musleabihf", "powerpc64le-unknown-linux-musl", "s390x-unknown-linux-musl", "riscv64gc-unknown-linux-musl"]
+rust_targets = [
+  "armv7-unknown-linux-musleabihf",
+  "powerpc64le-unknown-linux-musl",
+  "s390x-unknown-linux-musl",
+  "riscv64gc-unknown-linux-musl",
+]
 reason = "uv has no managed musl CPython downloads for these architectures, which Ivaldi needs at runtime."
