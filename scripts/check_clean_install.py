@@ -105,7 +105,7 @@ def main() -> int:
         sections[platform.system().lower()] += f'targets = ["{target}"]\n'
         (project / "ivaldi.toml").write_text(
             '[app]\nmode = "executor"\nentrypoint = "clean_demo:main"\ninclude = ["clean_demo/**/*"]\n'
-            '[uv]\nversion = "0.12.3"\n[python]\nversion = "3.14.5"\n' + "".join(f"[{name}]\n{body}" for name, body in sections.items()),
+            '[uv]\nversion = "0.14.0"\n[python]\nversion = "3.14.5"\n' + "".join(f"[{name}]\n{body}" for name, body in sections.items()),
             encoding="utf-8",
         )
         environment = os.environ.copy()

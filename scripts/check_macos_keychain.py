@@ -102,7 +102,7 @@ def main() -> int:
         (package / "__init__.py").write_text(DEMO_MAIN, encoding="utf-8")
         (project / "ivaldi.toml").write_text(
             '[app]\nmode = "executor"\nentrypoint = "keychain_demo:main"\ninclude = ["keychain_demo/**/*"]\n'
-            '[uv]\nversion = "0.12.3"\n[python]\nversion = "3.14.5"\n'
+            '[uv]\nversion = "0.14.0"\n[python]\nversion = "3.14.5"\n'
             f'[darwin]\nlocation = "com.example.ivaldi-keychain-smoke"\nalias = "ivaldi-keychain-smoke"\nadd_to_path = false\nadmin = false\ntargets = ["{target}"]\n'
             '[linux]\nlocation = "ivaldi-keychain-smoke"\nalias = "ivaldi-keychain-smoke"\nadd_to_path = false\nadmin = false\n'
             '[windows]\nlocation = "IvaldiKeychainSmoke"\nalias = "ivaldi-keychain-smoke"\nadd_to_path = false\nadmin = false\n',
