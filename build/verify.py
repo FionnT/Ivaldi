@@ -39,9 +39,7 @@ PE_MACHINE = {
 
 def wheel_tags(wheel: Path) -> set[str]:
     with zipfile.ZipFile(wheel) as archive:
-        metadata_name = next(
-            name for name in archive.namelist() if name.endswith(".dist-info/WHEEL")
-        )
+        metadata_name = next(name for name in archive.namelist() if name.endswith(".dist-info/WHEEL"))
         metadata = archive.read(metadata_name).decode("utf-8")
     tags: set[str] = set()
     for line in metadata.splitlines():
@@ -71,11 +69,7 @@ def pe_machine(data: bytes) -> int:
 
 
 def require_member(archive: zipfile.ZipFile, prefix: str, suffix: str) -> str:
-    names = [
-        name
-        for name in archive.namelist()
-        if name.startswith(prefix) and name.endswith(suffix)
-    ]
+    names = [name for name in archive.namelist() if name.startswith(prefix) and name.endswith(suffix)]
     if len(names) != 1:
         matches = ", ".join(names) or "none"
         raise RuntimeError(f"expected one {prefix}*{suffix} member; found {matches}")
@@ -86,16 +80,12 @@ def inspect_wheel(wheel: Path, spec: BuildSpec) -> None:
     tags = wheel_tags(wheel)
     expected = {f"{abi}-{spec.target.wheel_platform}" for abi in spec.expected_abi_tags}
     if not tags & expected:
-        raise RuntimeError(
-            f"wheel tags {sorted(tags)} do not contain the expected {sorted(expected)}"
-        )
+        raise RuntimeError(f"wheel tags {sorted(tags)} do not contain the expected {sorted(expected)}")
 
     with zipfile.ZipFile(wheel) as archive:
         launcher_suffix = ".exe" if spec.target.os == "windows" else ""
         extension_suffix = ".pyd" if spec.target.os == "windows" else ".so"
-        launcher = require_member(
-            archive, "ivaldi/_bin/ivaldi-launcher", launcher_suffix
-        )
+        launcher = require_member(archive, "ivaldi/_bin/ivaldi-launcher", launcher_suffix)
         extension = require_member(archive, "ivaldi/_ivaldi", extension_suffix)
 
         if spec.target.os == "linux":
@@ -105,10 +95,7 @@ def inspect_wheel(wheel: Path, spec: BuildSpec) -> None:
             for member in (launcher, extension):
                 machine = elf_machine(archive.read(member)[:64])
                 if machine != expected_machine:
-                    raise RuntimeError(
-                        f"{member} has ELF machine {machine}; expected {expected_machine} "
-                        f"for {spec.target.architecture}"
-                    )
+                    raise RuntimeError(f"{member} has ELF machine {machine}; expected {expected_machine} for {spec.target.architecture}")
         elif spec.target.os == "windows":
             expected_machine = PE_MACHINE.get(spec.target.architecture)
             if expected_machine is None:
@@ -116,10 +103,7 @@ def inspect_wheel(wheel: Path, spec: BuildSpec) -> None:
             for member in (launcher, extension):
                 machine = pe_machine(archive.read(member)[:4096])
                 if machine != expected_machine:
-                    raise RuntimeError(
-                        f"{member} has PE machine 0x{machine:x}; expected "
-                        f"0x{expected_machine:x} for {spec.target.architecture}"
-                    )
+                    raise RuntimeError(f"{member} has PE machine 0x{machine:x}; expected 0x{expected_machine:x} for {spec.target.architecture}")
 
 
 def native_python(venv: Path) -> Path:
@@ -188,10 +172,10 @@ def smoke_native(wheel: Path, spec: BuildSpec) -> None:
     )
 
 
-def smoke_cross(wheel: Path, spec: BuildSpec, manifest: Manifest) -> None:
+def smoke_container(wheel: Path, spec: BuildSpec, manifest: Manifest) -> None:
     target = spec.target
     if target.build != "cross":
-        raise RuntimeError("Docker smoke tests are currently implemented for cross targets only")
+        raise RuntimeError("Docker smoke tests are currently implemented for container targets only")
     if not target.container_image:
         raise RuntimeError(f"target {target.id} has no container_image")
 
@@ -253,7 +237,7 @@ def main() -> int:
 
     if args.smoke:
         if spec.target.build == "cross":
-            smoke_cross(Path(args.wheel).resolve(), spec, manifest)
+            smoke_container(Path(args.wheel).resolve(), spec, manifest)
         else:
             smoke_native(Path(args.wheel).resolve(), spec)
         print(f"Target smoke test passed for {spec.id}")
