@@ -116,6 +116,7 @@ jobs:
           fi
       - name: Smoke test macOS wheels
         shell: bash
+        timeout-minutes: 5
         run: python build/verify.py --wheel-dir smoke-wheels --smoke
 
   smoke-windows-x64:
@@ -139,6 +140,7 @@ jobs:
           path: smoke-wheels
       - name: Smoke test Windows x64 wheels
         shell: bash
+        timeout-minutes: 5
         run: python build/verify.py --wheel-dir smoke-wheels --smoke
 
   smoke-windows-arm64:
@@ -162,4 +164,5 @@ jobs:
           path: smoke-wheels
       - name: Smoke test Windows ARM64 wheels
         shell: bash
+        timeout-minutes: 5
         run: python build/verify.py --wheel-dir smoke-wheels --smoke

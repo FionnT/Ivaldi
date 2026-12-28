@@ -14,7 +14,7 @@ ivaldi build
 
 The command builds the project wheel, embeds it and the configuration in a checksum-verified payload, and assembles the native launcher. Launchers are written to the project's `dist/` directory. 
 
-By default, all targets supported for the current OS are built; configure `[darwin].targets`, `[linux].targets`, or `[windows].targets` to select a subset.
+By default, all targets supported for the current OS are built; configure `[darwin].targets`, `[linux].targets`, or `[windows].targets` to select a subset. Set `[os].skip-broken = true` to log a warning and skip targets that fail to build instead of failing the whole build.
 
 On first run, the launcher installs UV and the configured Python, creates a managed virtual environment in the platform data directory, installs the embedded wheel, and runs the configured entrypoint. Later runs forward arguments to that entrypoint. 
 

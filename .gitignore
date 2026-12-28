@@ -243,3 +243,4 @@ __pycache__
 ivaldi/**/*.pyc
 
 !ivaldi/dist/.gitkeep
+lcov.info

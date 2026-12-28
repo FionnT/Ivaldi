@@ -265,6 +265,11 @@
             ]
           },
           "description": "Rust target triples to build launchers for. Names must belong to the OS section they appear in (for example, [linux] accepts only Linux triples, [darwin] only macOS triples, and [windows] only Windows triples); invalid or cross-OS names are rejected at parse time. When omitted or set to an empty list, all supported targets for that OS are built. Duplicates are deduplicated."
+        },
+        "skip-broken": {
+          "type": "boolean",
+          "default": false,
+          "description": "When true, a target that fails to build is skipped with a warning and the remaining targets still build. When false (the default), any target build failure fails the whole build."
         }
       },
       "anyOf": [

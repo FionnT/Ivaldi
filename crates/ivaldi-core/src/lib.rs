@@ -13,6 +13,7 @@ pub mod payload;
 pub mod run;
 pub mod security;
 pub mod settings;
+pub mod status;
 pub mod target;
 pub mod version;
 
