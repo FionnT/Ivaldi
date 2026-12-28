@@ -105,16 +105,14 @@ def main() -> int:
         sections[platform.system().lower()] += f'targets = ["{target}"]\n'
         (project / "ivaldi.toml").write_text(
             '[app]\nmode = "executor"\nentrypoint = "clean_demo:main"\ninclude = ["clean_demo/**/*"]\n'
-            '[uv]\nversion = "0.12.3"\n[python]\nversion = "3.14.5"\n'
-            + "".join(f"[{name}]\n{body}" for name, body in sections.items()),
+            '[uv]\nversion = "0.12.3"\n[python]\nversion = "3.14.5"\n' + "".join(f"[{name}]\n{body}" for name, body in sections.items()),
             encoding="utf-8",
         )
         environment = os.environ.copy()
         environment["PATH"] = clean_path(venv)
         environment.pop("IVALDI_LAUNCHER_HOST", None)
         subprocess.run([str(venv_ivaldi), "build"], cwd=project, env=environment, check=True)
-        expected_name = f"clean-demo-{target}" + (".exe" if os.name == "nt" else "")
-        launcher = project / "dist" / target / expected_name
+        launcher = project / "dist" / ("clean-demo.exe" if os.name == "nt" else "clean-demo")
         output = subprocess.check_output([str(launcher)], env=environment, text=True)
         print(output.strip())
         return 0

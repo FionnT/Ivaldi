@@ -109,7 +109,7 @@ def main() -> int:
             encoding="utf-8",
         )
         subprocess.run([sys.executable, "-c", "import ivaldi; raise SystemExit(ivaldi.main(['build']))"], cwd=project, check=True)
-        launcher = project / "dist" / target / f"ivaldi-keychain-smoke-{target}"
+        launcher = project / "dist" / "ivaldi-keychain-smoke"
         output = subprocess.check_output([str(launcher)], text=True)
         print(output.strip())
         values = dict(line.split(" ", 1) for line in output.splitlines() if " " in line)

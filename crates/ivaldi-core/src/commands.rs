@@ -719,7 +719,9 @@ fn build_command_with(
         })
         .map(|path| path.to_string_lossy().into_owned());
 
-    let mut outputs = Vec::new();
+    let output_stage = BuildStage::create();
+    fs::create_dir_all(output_stage.path())?;
+    let mut staged_outputs = Vec::new();
     for target in targets {
         let dist = location.join("dist").join(target.triple);
         prepare_target_dist(&project, &dist)?;
@@ -771,8 +773,8 @@ fn build_command_with(
             target,
         )?;
         let host = find_launcher_host(location, target)?;
-        let executable_name = get_executable_name(alias, name, project_name, target.is_windows());
-        let executable_name = target_executable_name(executable_name, target);
+        let legacy_name = get_executable_name(alias, name, project_name, target.is_windows());
+        let executable_name = target_executable_name(legacy_name.clone(), target);
         let version = resolve_project_version(&project, &dist, app_version)?.0;
         let metadata = LauncherMetadata {
             company_name: launcher["company_name"].as_str().map(str::to_string),
@@ -782,9 +784,25 @@ fn build_command_with(
             version: Some(version),
         };
         let metadata_json = serde_json::to_string(&metadata)?;
-        let output = output_root.join(target.triple).join(executable_name);
-        assemble_launcher(&host, &dist, &output, Some(&metadata_json))?;
-        outputs.push(output);
+        let staged = output_stage.path().join(&executable_name);
+        assemble_launcher(&host, &dist, &staged, Some(&metadata_json))?;
+        staged_outputs.push((staged, executable_name, legacy_name, target.is_host()));
+    }
+
+    // Publish only after every target succeeds so a failed build does not leave partial artifacts.
+    fs::create_dir_all(&output_root)?;
+    let mut outputs = Vec::new();
+    for (staged, executable_name, legacy_name, is_host) in staged_outputs {
+        let target_output = output_root.join(&executable_name);
+        fs::copy(&staged, &target_output)
+            .with_context(|| format!("could not write launcher to {}", target_output.display()))?;
+        if is_host {
+            let legacy_output = output_root.join(&legacy_name);
+            fs::copy(&staged, &legacy_output).with_context(|| {
+                format!("could not write launcher to {}", legacy_output.display())
+            })?;
+        }
+        outputs.push(target_output);
     }
     Ok(outputs)
 }
@@ -1164,10 +1182,13 @@ mod command_tests {
         } else {
             format!("demo-{}", host.triple)
         };
-        assert_eq!(
-            output,
-            &project.join("dist").join(host.triple).join(expected_name)
-        );
+        assert_eq!(output, &project.join("dist").join(expected_name));
+        let legacy_name = if host.is_windows() {
+            "demo.exe"
+        } else {
+            "demo"
+        };
+        assert!(project.join("dist").join(legacy_name).is_file());
         assert!(!location.join("stage").exists());
         let dist = host_dist(&location)?;
         assert!(dist.join("demo-1.0.0-py3-none-any.whl").is_file());
@@ -1272,7 +1293,7 @@ mod command_tests {
             } else {
                 format!("demo-{}", target.triple)
             };
-            let expected = project.join("dist").join(target.triple).join(expected_name);
+            let expected = project.join("dist").join(expected_name);
             assert!(expected.is_file(), "missing {}", expected.display());
             assert!(outputs.contains(&expected));
             let dist = location.join("dist").join(target.triple);
@@ -1280,6 +1301,12 @@ mod command_tests {
             assert!(dist.join(".ivaldi-wheel").is_file());
             assert!(dist.join("dep-1.0-py3-none-any.whl").is_file());
         }
+        let legacy_name = if host.is_windows() {
+            "demo.exe"
+        } else {
+            "demo"
+        };
+        assert!(project.join("dist").join(legacy_name).is_file());
         let args = fs::read_to_string(&args_log)?;
         assert!(
             args.contains(&format!("--platform {}", foreign.wheel_platform)),

@@ -52,7 +52,7 @@ The footer hashes are **unkeyed SHA-256 checksums, not signatures**. An attacker
 
 ### Dist manifest
 
-In `runtime` mode, `ivaldi build` writes a per-target `dist/<target-triple>/.ivaldi-dist-manifest.json` (before native metadata is injected) listing:
+In `runtime` mode, `ivaldi build` writes a per-target `.ivaldi-dist-manifest.json` in the target's staging directory (the installed Ivaldi package's `dist/<target-triple>/`, before native metadata is injected) listing:
 
 - every regular file under `dist/` (SHA-256), excluding the manifest itself, `.ivaldi-metadata.json`, and nothing else
 - every symlink under `dist/` and its target
@@ -106,7 +106,7 @@ Verification is performed as late as possible (immediately before `Command::stat
 
 ### Supply chain
 
-- **Build-time pins**: In `install`/`runtime` modes, `ivaldi build` resolves exact UV and Python artifact URLs and SHA-256 checksums for each configured target and writes them to that target's staging directory `dist/<target-triple>/.ivaldi-security.json` (the staging directory is per target; the resulting launcher payload contains the target's pins and manifests). A missing or malformed checksum fails the build. Partial `python.version` values (e.g. `3.14`) resolve to the latest matching patch release for the target at build time and are pinned exactly.
+- **Build-time pins**: In `install`/`runtime` modes, `ivaldi build` resolves exact UV and Python artifact URLs and SHA-256 checksums for each configured target and writes them to that target's staging directory (the installed Ivaldi package's `dist/<target-triple>/`) as `.ivaldi-security.json` (the staging directory is per target; the resulting launcher payload contains the target's pins and manifests). A missing or malformed checksum fails the build. Partial `python.version` values (e.g. `3.14`) resolve to the latest matching patch release for the target at build time and are pinned exactly.
 - **Install-time verification**: `install` downloads UV/Python and verifies them against the pins, failing closed on mismatch. `runtime` embeds the exact pinned archives in the payload under `.ivaldi-artifacts/` (no network download for UV/Python at install time) and verifies their hashes before extraction.
 - **Dependency hash pinning**: `runtime` builds a per-target `.ivaldi-requirements.txt` with `uv pip compile --generate-hashes`, resolving for the target platform for non-host targets, and installs with `--require-hashes`. `--no-verify-hashes` is rejected. Dependencies without wheels are hash-verified as sdists and built at install time (see limitations).
 - **Insecure TLS options**: `install`/`runtime` reject `--native-tls`, `--allow-insecure-host`, `--no-verify*`, `--insecure`, `--trusted-host`, `--no-check-certificate`, and `--disable-tls` in `uv`/`python` install and build arguments, and scrub TLS override environment variables (`UV_INSECURE_HOST`, `UV_NATIVE_TLS`, `PIP_TRUSTED_HOST`, `PIP_CERT`, `PIP_CLIENT_CERT`, `SSL_CERT_FILE`, `SSL_CERT_DIR`, `REQUESTS_CA_BUNDLE`, `CURL_CA_BUNDLE`) from uv/pip invocations.
