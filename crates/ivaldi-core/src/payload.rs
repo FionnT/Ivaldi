@@ -536,11 +536,11 @@ mod success_tests {
         let mut files = std::collections::BTreeMap::new();
         files.insert(
             "ivaldi.toml".to_string(),
-            crate::security::sha256_bytes(config.as_bytes()),
+            crate::security::blake3_bytes(config.as_bytes()),
         );
         files.insert(
             ".ivaldi-artifacts/uv.tar.gz".to_string(),
-            crate::security::sha256_bytes(artifact),
+            crate::security::blake3_bytes(artifact),
         );
         let manifest = crate::security::DistManifest {
             files,

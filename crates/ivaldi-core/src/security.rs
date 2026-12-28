@@ -1,4 +1,5 @@
 use anyhow::{anyhow, bail, Context, Result};
+use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
@@ -228,6 +229,20 @@ pub fn sha256_bytes(bytes: &[u8]) -> String {
 pub fn sha256_file(path: &Path) -> Result<String> {
     let bytes = fs::read(path).with_context(|| format!("could not read {}", path.display()))?;
     Ok(sha256_bytes(&bytes))
+}
+
+/// Hash `bytes` with BLAKE3, returning its lowercase hexadecimal digest.
+///
+/// Used for internal manifest integrity; external checksums stay SHA-256 to match upstream
+/// published digests.
+pub fn blake3_bytes(bytes: &[u8]) -> String {
+    blake3::hash(bytes).to_string()
+}
+
+/// Hash the file at `path` with BLAKE3, returning its lowercase hexadecimal digest.
+pub fn blake3_file(path: &Path) -> Result<String> {
+    let bytes = fs::read(path).with_context(|| format!("could not read {}", path.display()))?;
+    Ok(blake3_bytes(&bytes))
 }
 
 /// Extract the leading whitespace-delimited token of `text` as a checksum, naming `source` in
@@ -699,54 +714,28 @@ fn collect_entries(
     Ok(())
 }
 
-/// SHA-256 hash the given files, hashing in parallel above a small threshold to speed up large
-/// trees.
+/// BLAKE3 hash the given files, hashing in parallel with Rayon above a small threshold to speed
+/// up large trees.
 fn hash_entries(paths: &[(String, PathBuf)]) -> Result<BTreeMap<String, String>> {
-    if paths.len() < 8 {
-        let mut hashed = BTreeMap::new();
-        for (relative, path) in paths {
-            hashed.insert(relative.clone(), sha256_file(path)?);
-        }
-        return Ok(hashed);
-    }
-    let workers = std::thread::available_parallelism()
-        .map(std::num::NonZeroUsize::get)
-        .unwrap_or(1)
-        .min(paths.len());
-    let next = std::sync::atomic::AtomicUsize::new(0);
-    let mut results = std::thread::scope(|scope| {
-        let mut handles = Vec::with_capacity(workers);
-        for _ in 0..workers {
-            handles.push(scope.spawn(|| {
-                let mut local: Vec<(usize, Result<String>)> = Vec::new();
-                loop {
-                    let index = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                    let Some((_, path)) = paths.get(index) else {
-                        break;
-                    };
-                    local.push((index, sha256_file(path)));
-                }
-                local
-            }));
-        }
-        let mut collected: Vec<(usize, Result<String>)> = Vec::with_capacity(paths.len());
-        for handle in handles {
-            match handle.join() {
-                Ok(local) => collected.extend(local),
-                Err(_) => return Err(anyhow!("file hashing worker thread panicked")),
-            }
-        }
-        Ok::<_, anyhow::Error>(collected)
-    })?;
-    results.sort_by_key(|(index, _)| *index);
-    let mut hashed = BTreeMap::new();
-    for (index, result) in results {
-        let hash = result?;
-        if let Some((relative, _)) = paths.get(index) {
-            hashed.insert(relative.clone(), hash);
-        }
-    }
-    Ok(hashed)
+    let hashes: Vec<String> = if paths.len() < 8 {
+        paths
+            .iter()
+            .map(|(_, path)| blake3_file(path))
+            .collect::<Result<Vec<_>>>()?
+    } else {
+        // Collect in path order before propagating errors so the reported failure is
+        // deterministic when several files are unreadable.
+        let results: Vec<Result<String>> = paths
+            .par_iter()
+            .map(|(_, path)| blake3_file(path))
+            .collect();
+        results.into_iter().collect::<Result<Vec<_>>>()?
+    };
+    Ok(paths
+        .iter()
+        .zip(hashes)
+        .map(|((relative, _), hash)| (relative.clone(), hash))
+        .collect())
 }
 
 /// Hash the built dist and write `.ivaldi-dist-manifest.json` into it, returning the manifest.

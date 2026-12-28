@@ -54,7 +54,7 @@ The footer hashes are **unkeyed SHA-256 checksums, not signatures**. An attacker
 
 In `runtime` mode, `ivaldi build` writes a per-target `.ivaldi-dist-manifest.json` in the target's staging directory (the installed Ivaldi package's `dist/<target-triple>/`, before native metadata is injected) listing:
 
-- every regular file under `dist/` (SHA-256), excluding the manifest itself, `.ivaldi-metadata.json`, and nothing else
+- every regular file under `dist/` (BLAKE3), excluding the manifest itself, `.ivaldi-metadata.json`, and nothing else
 - every symlink under `dist/` and its target
 
 The manifest's SHA-256 is stored in the launcher footer. At runtime the installed `dist/` manifest must be byte-identical to the manifest inside the launcher payload, and every installed file and symlink must match the manifest exactly: modified, missing, or unexpected files/symlinks all fail verification. Embedded toolchain archives under `.ivaldi-artifacts/` are excluded at runtime because they are verified individually against their pinned hashes at install time and are not used again once installed.
