@@ -1,17 +1,22 @@
 name: Publish to Test PyPI
 on:
-  push:
-    branches: ["main"]
+  release:
+    # `published` also fires for pre-releases published from drafts; the
+    # prepare-matrix job below skips stable releases.
+    types: [published]
 permissions:
   contents: read
 jobs:
   prepare-matrix:
     name: Prepare test target matrix
+    if: ${{ github.event.release.prerelease == true }}
     runs-on: ubuntu-latest
     outputs:
       matrix: ${{ steps.matrix.outputs.matrix }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.release.tag_name }}
       - name: Compute required targets
         id: matrix
         shell: bash
@@ -27,7 +32,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 0
+          ref: ${{ github.event.release.tag_name }}
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
@@ -50,11 +55,11 @@ jobs:
         if: matrix.build == 'native'
         with:
           version: "0.14.0"
-      - name: Set version from latest git tag
+      - name: Set version from release tag
         shell: bash
-        run: |
-          latest_tag=$(git describe --tags --abbrev=0)
-          python scripts/set_version.py "${latest_tag}.dev${{ github.run_number }}"
+        env:
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+        run: python scripts/set_version.py "${RELEASE_TAG}.dev${{ github.run_number }}"
       - name: Build and verify target wheels
         shell: bash
         env:
