@@ -155,6 +155,17 @@ def _is_musl() -> bool:
     return any(Path("/lib").glob("ld-musl-*.so*"))
 
 
+def host_os() -> str:
+    """Return the manifest OS name for the current host."""
+
+    system = platform.system()
+    mapping = {"Darwin": "macos", "Linux": "linux", "Windows": "windows"}
+    try:
+        return mapping[system]
+    except KeyError:
+        raise RuntimeError(f"Unsupported host platform: {system}") from None
+
+
 def host_rust_target() -> str:
     """Return the Rust target triple for the current host."""
 

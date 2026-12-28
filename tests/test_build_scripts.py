@@ -1,3 +1,4 @@
+import importlib.util
 import subprocess
 import sys
 import zipfile
@@ -66,6 +67,19 @@ def test_set_version_updates_workspace_versions_in_lockfile(temp_path):
     assert 'name = "serde"\nversion = "1.0.0"' in lockfile
     assert 'version = "0.25.0"' in (temp_path / "Cargo.toml").read_text(encoding="utf-8")
     assert 'version = "0.25.0"' in (temp_path / "pyproject.toml").read_text(encoding="utf-8")
+
+
+def test_zig_target_pins_glibc_baseline_and_keeps_musl_triple():
+    spec = importlib.util.spec_from_file_location("ivaldi_build_pipeline", ROOT / "build" / "build.py")
+    assert spec is not None and spec.loader is not None
+    build_pipeline = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(build_pipeline)
+    manifest = Manifest.load(ROOT / "targets.toml")
+
+    assert build_pipeline.zig_target(manifest.target("linux-glibc-x86_64")) == "x86_64-unknown-linux-gnu.2.28"
+    assert build_pipeline.zig_target(manifest.target("linux-glibc-aarch64")) == "aarch64-unknown-linux-gnu.2.28"
+    assert build_pipeline.zig_target(manifest.target("linux-glibc-riscv64")) == "riscv64gc-unknown-linux-gnu.2.39"
+    assert build_pipeline.zig_target(manifest.target("linux-musl-aarch64")) == "aarch64-unknown-linux-musl"
 
 
 def test_manifest_generates_generic_platform_wheel_tags():

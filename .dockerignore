@@ -1,0 +1,14 @@
+.git
+.venv
+.pytest_cache
+.ruff_cache
+.coverage
+target
+dist
+build/cache
+build/dist
+build/native-target
+build/cross-target
+build/work
+__pycache__
+*.pyc

@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -15,7 +16,7 @@ ROOT = BUILD_DIR.parent
 sys.path.insert(0, str(BUILD_DIR))
 
 from host_build import build_environment
-from manifest import TARGET_GROUPS, BuildSpec, Manifest, Target, host_rust_target
+from manifest import TARGET_GROUPS, BuildSpec, Manifest, Target, host_os, host_rust_target
 from wheel_builder import build_wheel
 
 
@@ -29,12 +30,53 @@ def require_docker() -> None:
         raise RuntimeError("docker was not found; start Docker and install it on PATH")
 
 
+def require_cargo_zigbuild() -> str:
+    zigbuild = shutil.which("cargo-zigbuild")
+    if zigbuild is None:
+        raise RuntimeError("cargo-zigbuild was not found; install it with `python -m pip install cargo-zigbuild`")
+    return zigbuild
+
+
+def require_cargo_xwin() -> str:
+    xwin = shutil.which("cargo-xwin")
+    if xwin is None:
+        raise RuntimeError("cargo-xwin was not found; install it with `python -m pip install cargo-xwin`")
+    return xwin
+
+
+def require_tool(name: str) -> str:
+    tool = shutil.which(name)
+    if tool is None:
+        raise RuntimeError(f"{name} was not found")
+    return tool
+
+
+def ensure_rust_target(rust_target: str) -> None:
+    rustup = require_tool("rustup")
+    installed = subprocess.run([rustup, "target", "list", "--installed"], check=True, capture_output=True, text=True).stdout.splitlines()
+    if rust_target not in installed:
+        run([rustup, "target", "add", rust_target])
+
+
+def zig_target(target: Target) -> str:
+    """Return the cargo-zigbuild target, including the glibc baseline if needed."""
+
+    if target.environment != "glibc":
+        return target.rust_target
+    match = re.fullmatch(r"manylinux_(\d+)_(\d+)", target.compatibility)
+    if match is None:
+        raise RuntimeError(f"target {target.id} has invalid glibc compatibility policy {target.compatibility!r}")
+    return f"{target.rust_target}.{int(match.group(1))}.{int(match.group(2))}"
+
+
 def build_image(target: Target) -> str:
     require_docker()
     if not target.container_image:
         raise RuntimeError(f"target {target.id} uses container builds but does not declare container_image in targets.toml")
 
     image = f"ivaldi-cross:{target.id}"
+    context = BUILD_DIR / "work" / ".docker-context"
+    context.mkdir(parents=True, exist_ok=True)
     run(
         [
             "docker",
@@ -43,13 +85,11 @@ def build_image(target: Target) -> str:
             target.docker_platform,
             "--build-arg",
             f"BASE_IMAGE={target.container_image}",
-            "--build-arg",
-            f"RUST_TARGET={target.rust_target}",
             "--tag",
             image,
             "--file",
             str(BUILD_DIR / "Dockerfile"),
-            str(ROOT),
+            str(context),
         ]
     )
     return image
@@ -117,12 +157,6 @@ def find_wheel(output: Path) -> Path:
     return wheels[0]
 
 
-def cargo_registry() -> Path:
-    path = Path.home() / ".cargo" / "registry"
-    path.mkdir(parents=True, exist_ok=True)
-    return path
-
-
 def container_docker_args(
     target: Target,
     stage: Path,
@@ -130,7 +164,7 @@ def container_docker_args(
     *,
     output: Path | None = None,
 ) -> list[str]:
-    """Build the shared Docker arguments for a target container build."""
+    """Build the shared Docker arguments for target userspace packaging/verification."""
 
     stage_path = str(stage)
     command = [
@@ -143,40 +177,74 @@ def container_docker_args(
         stage_path,
         "--volume",
         f"{stage_path}:{stage_path}",
-        "--volume",
-        f"{cargo_registry()}:/cargo-home/registry",
-        "--env",
-        "CARGO_HOME=/cargo-home",
     ]
     if output is not None:
         command.extend(["--volume", f"{output}:/out"])
-    for key, value in build_environment(target, stage).items():
-        command.extend(["--env", f"{key}={value}"])
     command.append(image)
     return command
 
 
-def build_launcher_container(target: Target, stage: Path, image: str) -> Path:
-    """Compile the unified launcher/CLI binary in the target container."""
+def build_launcher_zig(target: Target, stage: Path) -> Path:
+    """Cross-compile the unified launcher/CLI binary with cargo-zigbuild."""
 
-    require_docker()
-    command = container_docker_args(target, stage, image)
-    command.extend(
-        [
-            "cargo",
-            "build",
-            "--release",
-            "--locked",
-            "--target",
-            target.rust_target,
-            "--package",
-            "ivaldi-launcher",
-        ]
-    )
-    run(command)
-    launcher = stage / "target" / target.rust_target / "release" / target.launcher_host_name
+    zigbuild = require_cargo_zigbuild()
+    env = os.environ.copy()
+    env.update(build_environment(target))
+    if target.environment == "musl":
+        # Zig's musl target is static by default; keep musl dynamic so the
+        # launcher can dlopen the managed libpython in executor mode.
+        env["RUSTFLAGS"] = f"{env.get('RUSTFLAGS', '')} -C link-arg=-dynamic".strip()
+    if target.os == "macos" and host_os() != "macos" and not env.get("SDKROOT"):
+        raise RuntimeError("SDKROOT must point to a macOS SDK when cross-compiling macOS wheels")
+    ensure_rust_target(target.rust_target)
+
+    target_dir = BUILD_DIR / "cross-target" / target.id
+    target_dir.mkdir(parents=True, exist_ok=True)
+    command = [
+        zigbuild,
+        "zigbuild",
+        "--release",
+        "--locked",
+        "--target",
+        zig_target(target),
+        "--target-dir",
+        str(target_dir),
+        "--package",
+        "ivaldi-launcher",
+    ]
+    run(command, cwd=stage, env=env)
+    launcher = target_dir / target.rust_target / "release" / target.launcher_host_name
     if not launcher.is_file():
-        raise RuntimeError(f"cargo did not produce {launcher}")
+        raise RuntimeError(f"cargo-zigbuild did not produce {launcher}")
+    return launcher
+
+
+def build_launcher_xwin(target: Target, stage: Path) -> Path:
+    """Cross-compile the unified launcher/CLI binary for Windows MSVC with cargo-xwin."""
+
+    xwin = require_cargo_xwin()
+    ensure_rust_target(target.rust_target)
+
+    target_dir = BUILD_DIR / "cross-target" / target.id
+    target_dir.mkdir(parents=True, exist_ok=True)
+    env = os.environ.copy()
+    env.update(build_environment(target))
+    command = [
+        xwin,
+        "build",
+        "--release",
+        "--locked",
+        "--target",
+        target.rust_target,
+        "--target-dir",
+        str(target_dir),
+        "--package",
+        "ivaldi-launcher",
+    ]
+    run(command, cwd=stage, env=env)
+    launcher = target_dir / target.rust_target / "release" / target.launcher_host_name
+    if not launcher.is_file():
+        raise RuntimeError(f"cargo-xwin did not produce {launcher}")
     return launcher
 
 
@@ -189,10 +257,17 @@ def package_container(spec: BuildSpec, stage: Path, image: str, launcher: Path) 
         stale.unlink()
     stage_launcher(stage, launcher, windows=target.os == "windows")
 
+    musl_patch = ""
+    if target.environment == "musl":
+        # Zig emits a DT_NEEDED entry of `libc.so`, while musl's canonical
+        # SONAME is `libc.musl-<arch>.so.1`. Normalize it so auditwheel treats
+        # musl libc as part of the platform instead of bundling it.
+        musl_patch = f'patchelf --replace-needed libc.so "libc.musl-{target.architecture}.so.1" "ivaldi/_bin/{target.launcher_host_name}"\n'
+
     script = f"""
 set -euxo pipefail
 rm -rf /tmp/ivaldi-wheel
-python3 wheel_builder.py \\
+{musl_patch}python3 wheel_builder.py \\
   --package-dir . \\
   --binary "ivaldi/_bin/{target.launcher_host_name}" \\
   --wheel-platform "{target.wheel_platform}" \\
@@ -206,34 +281,24 @@ auditwheel repair --plat "{target.wheel_platform}" --wheel-dir /out /tmp/ivaldi-
     return find_wheel(output)
 
 
-def build_native_group(
-    specs: list[BuildSpec],
-    keep_stage: bool = False,
-) -> list[tuple[BuildSpec, Path]]:
-    target = specs[0].target
+def build_launcher_native(target: Target, stage: Path) -> Path:
+    """Compile the launcher on a matching host OS."""
+
     host = host_rust_target()
     cross_arch_windows = target.os == "windows" and target.architecture == "x86" and "windows" in host
     cross_arch_macos = target.os == "macos" and target.rust_target != host and "apple-darwin" in host
     if target.rust_target != host and not (cross_arch_windows or cross_arch_macos):
-        raise RuntimeError(f"target {target.id} is marked native but requested {target.rust_target} on a {host} host")
+        raise RuntimeError(f"target {target.id} cannot be built natively on a {host} host")
 
-    cargo = shutil.which("cargo")
-    if cargo is None:
-        raise RuntimeError("cargo was not found")
-
+    cargo = require_tool("cargo")
     if cross_arch_windows or cross_arch_macos:
-        rustup = shutil.which("rustup")
-        if rustup is None:
-            raise RuntimeError(f"rustup is required to add the {target.rust_target} Rust target")
-        run([rustup, "target", "add", target.rust_target])
+        ensure_rust_target(target.rust_target)
 
-    stage = prepare_stage(target.id)
     target_dir = BUILD_DIR / "native-target" / target.id
     target_dir.mkdir(parents=True, exist_ok=True)
-    base_env = os.environ.copy()
-    base_env.update(build_environment(target, stage))
-
-    cargo_command = [
+    env = os.environ.copy()
+    env.update(build_environment(target, stage))
+    command = [
         cargo,
         "build",
         "--release",
@@ -244,18 +309,34 @@ def build_native_group(
         "ivaldi-launcher",
     ]
     if target.rust_target != host:
-        cargo_command.extend(["--target", target.rust_target])
-    results: list[tuple[BuildSpec, Path]] = []
-    try:
-        run(cargo_command, cwd=stage, env=base_env)
-        cargo_target = target_dir
-        if target.rust_target != host:
-            cargo_target = cargo_target / target.rust_target
-        cargo_target = cargo_target / "release" / target.launcher_host_name
-        if not cargo_target.is_file():
-            raise RuntimeError(f"cargo did not produce {cargo_target}")
-        launcher = stage_launcher(stage, cargo_target, windows=target.os == "windows")
+        command.extend(["--target", target.rust_target])
+    run(command, cwd=stage, env=env)
+    cargo_target = target_dir
+    if target.rust_target != host:
+        cargo_target = cargo_target / target.rust_target
+    launcher = cargo_target / "release" / target.launcher_host_name
+    if not launcher.is_file():
+        raise RuntimeError(f"cargo did not produce {launcher}")
+    return launcher
 
+
+def build_native_group(
+    specs: list[BuildSpec],
+    keep_stage: bool = False,
+) -> list[tuple[BuildSpec, Path]]:
+    target = specs[0].target
+    stage = prepare_stage(target.id)
+    try:
+        if target.os == host_os():
+            launcher = build_launcher_native(target, stage)
+        elif target.os == "macos":
+            launcher = build_launcher_zig(target, stage)
+        elif target.os == "windows":
+            launcher = build_launcher_xwin(target, stage)
+        else:
+            raise RuntimeError(f"cannot build {target.id} on {host_os()}")
+
+        results: list[tuple[BuildSpec, Path]] = []
         for spec in specs:
             print(f"==> Packaging {spec.id}")
             output = BUILD_DIR / "dist" / spec.safe_name
@@ -264,13 +345,13 @@ def build_native_group(
                 stale.unlink()
             wheel = build_wheel(stage, launcher, target.wheel_platform, output)
             results.append((spec, wheel))
+        return results
     finally:
         if not keep_stage:
             shutil.rmtree(stage, ignore_errors=True)
-    return results
 
 
-def build_container_group(
+def build_cross_group(
     specs: list[BuildSpec],
     keep_stage: bool,
 ) -> list[tuple[BuildSpec, Path]]:
@@ -279,7 +360,7 @@ def build_container_group(
     image = build_image(target)
     stage = prepare_stage(target.id)
     try:
-        launcher = build_launcher_container(target, stage, image)
+        launcher = build_launcher_zig(target, stage)
         results: list[tuple[BuildSpec, Path]] = []
         for spec in specs:
             print(f"==> Packaging {spec.id}")
@@ -294,6 +375,7 @@ def build_container_group(
 def clean() -> None:
     shutil.rmtree(BUILD_DIR / "work", ignore_errors=True)
     shutil.rmtree(BUILD_DIR / "native-target", ignore_errors=True)
+    shutil.rmtree(BUILD_DIR / "cross-target", ignore_errors=True)
     shutil.rmtree(BUILD_DIR / "dist", ignore_errors=True)
 
 
@@ -315,6 +397,7 @@ def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--target", action="append", help="target ID from targets.toml")
     parser.add_argument("--group", choices=TARGET_GROUPS, help="build all targets in a release job group from targets.toml")
+    parser.add_argument("--rust-targets", action="store_true", help="print comma-separated Rust targets required by targets.toml")
     parser.add_argument("--list", action="store_true", help="list selected build specifications")
     parser.add_argument("--check", action="store_true", help="validate prerequisites and exit")
     parser.add_argument("--clean", action="store_true", help="remove local build outputs")
@@ -331,9 +414,13 @@ def main() -> int:
     args = parse_args()
     manifest = Manifest.load(ROOT / "targets.toml")
 
+    if args.rust_targets:
+        print(",".join(dict.fromkeys(target.rust_target for target in manifest.targets.values())))
+        return 0
+
     if args.clean:
         clean()
-        print("Removed build/work, build/native-target, and build/dist")
+        print("Removed build/work, build/native-target, build/cross-target, and build/dist")
         return 0
 
     if args.group:
@@ -355,10 +442,22 @@ def main() -> int:
 
     if args.check:
         host = host_rust_target()
+        current_os = host_os()
         if any(spec.target.build == "cross" for spec in specs):
             require_docker()
-        if any(spec.target.build == "native" for spec in specs) and shutil.which("cargo") is None:
-            raise RuntimeError("cargo was not found")
+            require_cargo_zigbuild()
+            require_tool("cargo")
+            require_tool("rustup")
+        if any(spec.target.os == "macos" and current_os != "macos" for spec in specs):
+            require_cargo_zigbuild()
+            require_tool("rustup")
+            if not os.environ.get("SDKROOT"):
+                raise RuntimeError("SDKROOT must point to a macOS SDK when cross-compiling macOS wheels")
+        if any(spec.target.os == "windows" and current_os != "windows" for spec in specs):
+            require_cargo_xwin()
+            require_tool("rustup")
+        if any(spec.target.build == "native" for spec in specs):
+            require_tool("cargo")
         print(f"Build prerequisites are available; host target is {host}")
         return 0
 
@@ -371,7 +470,7 @@ def main() -> int:
         target = group[0].target
         try:
             if target.build == "cross":
-                results = build_container_group(group, args.keep_stage)
+                results = build_cross_group(group, args.keep_stage)
             else:
                 results = build_native_group(group, args.keep_stage)
         except (OSError, RuntimeError, subprocess.SubprocessError) as error:

@@ -4,10 +4,11 @@ This directory contains the local implementation of the Ivaldi wheel policy in
 `../targets.toml`. Each target produces one CPython-version-independent
 `py3-none-<platform>` wheel containing the native launcher/CLI binary and the
 pure-Python package shim. The shim invokes the bundled binary through the
-hidden `__api` (JSON API) and `__application` CLI commands. Linux wheels are
-built inside matching manylinux/musllinux userspace containers. macOS wheels
-are cross-compiled on the arm64 macOS runner, and Windows wheels are built on
-Windows runners.
+hidden `__api` (JSON API) and `__application` CLI commands. Launchers for all
+targets are cross-compiled on Linux: Linux with `cargo-zigbuild`, macOS with
+`cargo-zigbuild` plus a macOS SDK, and Windows with `cargo-xwin`. Linux wheels
+are packaged and smoke-tested inside matching manylinux/musllinux userspace
+containers; macOS and Windows wheels are packaged directly on the host.
 
 This pipeline builds the Ivaldi package wheel itself; `targets.toml` controls
 which Ivaldi wheel targets are produced. It is separate from `ivaldi build`,
@@ -20,20 +21,34 @@ launcher and builds a platform-tagged wheel with the same wheel builder. On
 glibc Linux, source-built wheels use the truthful `linux_<arch>` tag rather
 than claiming manylinux compatibility.
 
-Required targets are built by the release workflow in four grouped jobs
-(Linux, macOS, Windows x64/x86, and Windows ARM64). Targets that cannot
-currently satisfy Ivaldi's runtime or PyPI requirements are documented under
-`[[excluded]]` in the manifest instead of being silently omitted.
+Required targets are built by the single release job on `ubuntu-latest`.
+Targets that cannot currently satisfy Ivaldi's runtime or PyPI requirements
+are documented under `[[excluded]]` in the manifest instead of being silently
+omitted.
 
 ## Prerequisites
 
+The release workflow builds the toolchain image from
+`build/toolchain.Dockerfile` and caches its layers with the GitHub Actions
+Docker cache. It contains Rust, rustup targets from `targets.toml`,
+`cargo-zigbuild`, Zig, `cargo-xwin`, Clang/LLD, the macOS SDK, and the Docker
+CLI.
+
+For local builds you need:
+
 - Docker running locally
-- Rust and Cargo
+- Rust, Cargo, and rustup
+- `cargo-zigbuild` and Zig (`python -m pip install cargo-zigbuild ziglang`)
+- `cargo-xwin` (`python -m pip install cargo-xwin`) for Windows targets
+- `SDKROOT` pointing to a macOS SDK when cross-compiling macOS targets from
+  Linux
 - `uv` 0.14 or newer for native smoke tests (the build itself does not need
   Python or `uv`)
 - For architectures not native to the Docker VM, Docker must have a working
-  platform emulator. Docker Desktop uses Rosetta for `linux/amd64` on Apple
-  Silicon. Other foreign architectures require `binfmt_misc`, for example:
+  platform emulator for packaging and smoke tests (launcher compilation is
+  cross-compiled on the host). Docker Desktop uses Rosetta for `linux/amd64` on
+  Apple Silicon. Other foreign architectures require `binfmt_misc`, for
+  example:
 
   ```sh
   docker run --privileged --rm tonistiigi/binfmt --install all
@@ -85,24 +100,31 @@ Remove generated work and wheel directories:
 
 ## What the pipeline does
 
-For a `cross` target (built in a target userspace container), the pipeline:
+For a `cross` target (a Linux target packaged in its target userspace), the
+pipeline:
 
-1. Builds a target-specific image from the official manylinux or musllinux
-   base image declared by the target.
-2. Installs the Rust target toolchain.
-3. Compiles `ivaldi-launcher` with Cargo in the target container.
-4. Creates a clean staging tree containing the Python package and only the
+1. Cross-compiles `ivaldi-launcher` on the host with `cargo-zigbuild`,
+   targeting the glibc baseline from the wheel's manylinux tag (for example
+   `.2.28`) or the target musl triple.
+2. Pulls a target-specific image from the official manylinux or musllinux base
+   image declared by the target. The image supplies the target libc, Python,
+   and auditwheel; no Rust toolchain is installed inside it.
+3. Creates a clean staging tree containing the Python package and only the
    launcher/CLI binary for that target.
-5. Creates the `py3-none-<platform>` wheel with `build/wheel_builder.py` and
-   runs `auditwheel repair` to validate the platform tag and any target
-   runtime libraries.
-6. Verifies the final wheel's tag, contents, and launcher architecture.
+4. Runs `build/wheel_builder.py` and `auditwheel repair` inside the target
+   image to produce the `py3-none-<platform>` wheel and validate its platform
+   tag.
+5. Verifies the final wheel's tag, contents, and launcher architecture.
 
-Musl launchers are built with `-C target-feature=-crt-static` so the dynamic
-loader can open the managed libpython used by the in-process executor. Their
-linker wrapper also links `libgcc_eh`/`libgcc` statically so generated
-launchers do not depend on an auditwheel-bundled library path after being
-copied into a project's `dist/` directory.
+Musl launchers are built with `-C target-feature=-crt-static` and
+`-C link-arg=-dynamic` so the dynamic loader can open the managed libpython
+used by the in-process executor. Native musl builds use a linker wrapper to
+link `libgcc_eh`/`libgcc` statically, while Zig cross builds use compiler-rt
+statically. During container packaging, Zig's `libc.so` dependency is
+normalized with `patchelf` to musl's canonical `libc.musl-<arch>.so.1` SONAME
+so auditwheel treats musl libc as part of the platform instead of bundling it.
+Generated launchers therefore do not depend on an auditwheel-bundled library
+path after being copied into a project's `dist/` directory.
 
 The wheel itself has no CPython ABI dependency. Free-threaded wrapped
 applications still work because the managed Python runtime is installed
@@ -112,22 +134,25 @@ in proxy mode or loads its `libpython` in executor mode.
 Targets that cannot provide Ivaldi's runtime or publishable wheel tags are
 recorded under `[[excluded]]` in `targets.toml` with their concrete blockers.
 
-The release workflow runs `build/build.py --group <group>` once per platform
-group, so the targets built by each job are selected from `targets.toml`
-rather than hardcoded in the workflow. The Linux job builds all Linux targets
-in their target containers (using QEMU for non-x86_64 targets). The macOS job
-cross-compiles both architectures on the arm64 runner and smoke-tests the
-x86_64 wheel through Rosetta 2. The Windows x64 job handles x64/x86 targets
-(including cross-compiling x86 if listed), while Windows ARM64 runs natively
-on the ARM runner.
+The release workflow runs `build/build.py --verify --smoke` once on
+`ubuntu-latest` inside the cached toolchain image. Every target is selected
+from `targets.toml` rather than hardcoded in the workflow. Linux targets are
+cross-compiled with `cargo-zigbuild` and packaged/smoke-tested in their target
+images (under QEMU for non-x86_64 targets). macOS targets are cross-compiled
+with `cargo-zigbuild` using the SDK from the toolchain image, and Windows
+targets are cross-compiled with `cargo-xwin`. The Linux build job still
+verifies macOS and Windows wheel structure, then separate macOS and Windows
+smoke jobs download those artifacts and run `build/verify.py --wheel-dir
+--smoke` natively. Those smoke jobs do not build any wheels.
 
 ## Reusing build work
 
 For each target the pipeline builds the launcher once, then packages it from
-the same staging tree and Cargo target directory. The host Cargo registry is
-mounted into the container. Native builds use the same staging and shared
-target directory approach. Use `--clean` to remove generated work, native
-target, and wheel directories.
+the same staging tree and Cargo target directory. Native builds use
+`build/native-target/`; cross builds use `build/cross-target/`. The toolchain
+image pre-warms Zig's musl cache, and the workflow caches the Cargo registry.
+Use `--clean` to remove generated work, native target, cross target, and wheel
+directories.
 
 ## Outputs
 
