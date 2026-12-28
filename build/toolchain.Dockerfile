@@ -48,6 +48,10 @@ RUN curl -fsSL -o /tmp/MacOSX12.3.sdk.tar.xz \
 
 RUN cargo-xwin cache xwin
 
+COPY build/clang-wrapper.sh /usr/local/bin/clang
+RUN chmod +x /usr/local/bin/clang \
+    && ln -sf /usr/local/bin/clang /usr/local/bin/clang-cl
+
 COPY targets.toml /tmp/targets.toml
 RUN python3 -c 'import tomllib; print(" ".join(dict.fromkeys(t["rust_target"] for t in tomllib.load(open("/tmp/targets.toml", "rb"))["targets"])))' > /tmp/rust-targets \
     && rustup target add $(cat /tmp/rust-targets) \
