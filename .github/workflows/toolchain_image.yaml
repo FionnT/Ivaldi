@@ -6,6 +6,7 @@ on:
     paths:
       - .dockerignore
       - .github/workflows/toolchain_image.yaml
+      - build/clang-wrapper.sh
       - build/toolchain.Dockerfile
       - targets.toml
   workflow_dispatch:

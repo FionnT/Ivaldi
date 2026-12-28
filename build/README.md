@@ -33,7 +33,9 @@ publishes it to the GitHub Container Registry as
 `ghcr.io/fionnt/ivaldi:rust-cross-platform-compiler`. The release workflow
 pulls that image instead of building it. It contains Rust, rustup targets from
 `targets.toml`, `cargo-zigbuild`, Zig, `cargo-xwin` with its MSVC CRT/SDK
-cache, Clang/LLD, the macOS SDK, and the Docker CLI.
+cache, Clang/LLD (with a small wrapper translating cargo-xwin's MSVC `/imsvc`
+flags for `ring`'s Windows ARM64 GNU-clang fallback), the macOS SDK, and the
+Docker CLI.
 
 For local builds you need:
 
