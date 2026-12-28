@@ -25,12 +25,6 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ inputs.release_tag }}
-      - name: Compute image name
-        id: image
-        shell: bash
-        run: |
-          owner="$(echo "${GITHUB_REPOSITORY_OWNER}" | tr '[:upper:]' '[:lower:]')"
-          echo "name=ghcr.io/${owner}/ivaldi:rust-cross-platform-compiler" >> "$GITHUB_OUTPUT"
       - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ghcr.io
@@ -38,9 +32,7 @@ jobs:
           password: ${{ github.token }}
       - name: Pull toolchain image
         shell: bash
-        env:
-          TOOLCHAIN_IMAGE: ${{ steps.image.outputs.name }}
-        run: docker pull "$TOOLCHAIN_IMAGE"
+        run: docker pull ghcr.io/fionnt/ivaldi:rust-cross-platform-compiler
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -61,7 +53,7 @@ jobs:
         env:
           RELEASE_TAG: ${{ inputs.release_tag }}
           VERSION_SUFFIX: ${{ inputs.version_suffix }}
-          TOOLCHAIN_IMAGE: ${{ steps.image.outputs.name }}
+          TOOLCHAIN_IMAGE: ghcr.io/fionnt/ivaldi:rust-cross-platform-compiler
         run: |
           mkdir -p "$HOME/.cargo/registry" "$HOME/.cargo/git"
           cleanup() {

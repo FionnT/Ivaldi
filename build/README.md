@@ -30,7 +30,7 @@ omitted.
 
 The `toolchain_image` workflow builds `build/toolchain.Dockerfile` and
 publishes it to the GitHub Container Registry as
-`ghcr.io/<owner>/ivaldi:rust-cross-platform-compiler`. The release workflow
+`ghcr.io/fionnt/ivaldi:rust-cross-platform-compiler`. The release workflow
 pulls that image instead of building it. It contains Rust, rustup targets from
 `targets.toml`, `cargo-zigbuild`, Zig, `cargo-xwin` with its MSVC CRT/SDK
 cache, Clang/LLD, the macOS SDK, and the Docker CLI.
