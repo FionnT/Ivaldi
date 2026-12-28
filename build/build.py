@@ -69,30 +69,10 @@ def zig_target(target: Target) -> str:
     return f"{target.rust_target}.{int(match.group(1))}.{int(match.group(2))}"
 
 
-def build_image(target: Target) -> str:
-    require_docker()
+def container_image(target: Target) -> str:
     if not target.container_image:
         raise RuntimeError(f"target {target.id} uses container builds but does not declare container_image in targets.toml")
-
-    image = f"ivaldi-cross:{target.id}"
-    context = BUILD_DIR / "work" / ".docker-context"
-    context.mkdir(parents=True, exist_ok=True)
-    run(
-        [
-            "docker",
-            "build",
-            "--platform",
-            target.docker_platform,
-            "--build-arg",
-            f"BASE_IMAGE={target.container_image}",
-            "--tag",
-            image,
-            "--file",
-            str(BUILD_DIR / "Dockerfile"),
-            str(context),
-        ]
-    )
-    return image
+    return target.container_image
 
 
 def prepare_stage(name: str) -> Path:
@@ -219,33 +199,76 @@ def build_launcher_zig(target: Target, stage: Path) -> Path:
     return launcher
 
 
-def build_launcher_xwin(target: Target, stage: Path) -> Path:
-    """Cross-compile the unified launcher/CLI binary for Windows MSVC with cargo-xwin."""
+def build_launchers_zig(targets: list[Target], stage: Path, env: dict[str, str]) -> dict[str, Path]:
+    """Cross-compile several zig targets in one Cargo invocation.
 
-    xwin = require_cargo_xwin()
-    ensure_rust_target(target.rust_target)
+    Cargo keys compiled artifacts by target triple, so dependencies are still
+    built per target. Running all zig targets in one invocation lets Cargo
+    share host-side build scripts and proc macros and schedule the target
+    builds together.
+    """
+
+    zigbuild = require_cargo_zigbuild()
+    for target in targets:
+        ensure_rust_target(target.rust_target)
 
     target_dir = BUILD_DIR / "cross-target"
     target_dir.mkdir(parents=True, exist_ok=True)
-    env = os.environ.copy()
-    env.update(build_environment(target))
     command = [
-        xwin,
-        "build",
+        zigbuild,
+        "zigbuild",
         "--release",
         "--locked",
-        "--target",
-        target.rust_target,
         "--target-dir",
         str(target_dir),
         "--package",
         "ivaldi-launcher",
     ]
+    for target in targets:
+        command.extend(["--target", zig_target(target)])
+
     run(command, cwd=stage, env=env)
-    launcher = target_dir / target.rust_target / "release" / target.launcher_host_name
-    if not launcher.is_file():
-        raise RuntimeError(f"cargo-xwin did not produce {launcher}")
-    return launcher
+
+    launchers: dict[str, Path] = {}
+    for target in targets:
+        launcher = target_dir / target.rust_target / "release" / target.launcher_host_name
+        if not launcher.is_file():
+            raise RuntimeError(f"cargo-zigbuild did not produce {launcher}")
+        launchers[target.id] = launcher
+    return launchers
+
+
+def build_launchers_xwin(targets: list[Target], stage: Path) -> dict[str, Path]:
+    """Cross-compile several Windows MSVC targets in one cargo-xwin invocation."""
+
+    xwin = require_cargo_xwin()
+    for target in targets:
+        ensure_rust_target(target.rust_target)
+
+    target_dir = BUILD_DIR / "cross-target"
+    target_dir.mkdir(parents=True, exist_ok=True)
+    command = [
+        xwin,
+        "build",
+        "--release",
+        "--locked",
+        "--target-dir",
+        str(target_dir),
+        "--package",
+        "ivaldi-launcher",
+    ]
+    for target in targets:
+        command.extend(["--target", target.rust_target])
+
+    run(command, cwd=stage)
+
+    launchers: dict[str, Path] = {}
+    for target in targets:
+        launcher = target_dir / target.rust_target / "release" / target.launcher_host_name
+        if not launcher.is_file():
+            raise RuntimeError(f"cargo-xwin did not produce {launcher}")
+        launchers[target.id] = launcher
+    return launchers
 
 
 def package_container(spec: BuildSpec, stage: Path, image: str, launcher: Path) -> Path:
@@ -332,7 +355,7 @@ def build_native_group(
         elif target.os == "macos":
             launcher = build_launcher_zig(target, stage)
         elif target.os == "windows":
-            launcher = build_launcher_xwin(target, stage)
+            launcher = build_launchers_xwin([target], stage)[target.id]
         else:
             raise RuntimeError(f"cannot build {target.id} on {host_os()}")
 
@@ -352,19 +375,52 @@ def build_native_group(
 
 
 def build_cross_group(
+    environment: str,
     specs: list[BuildSpec],
     keep_stage: bool,
 ) -> list[tuple[BuildSpec, Path]]:
-    target = specs[0].target
-    print(f"==> Preparing {target.id}")
-    image = build_image(target)
-    stage = prepare_stage(target.id)
+    """Build cross-compiled Linux wheels for one libc in a single Cargo invocation."""
+
+    targets = [spec.target for spec in specs]
+    print(f"==> Preparing {', '.join(target.id for target in targets)}")
+    stage = prepare_stage(f"cross-{environment}")
+    env = os.environ.copy()
+    if environment == "musl":
+        # Zig's musl target is static by default; keep musl dynamic so the
+        # launcher can dlopen the managed libpython in executor mode.
+        env["RUSTFLAGS"] = "-C target-feature=-crt-static -C link-arg=-dynamic"
     try:
-        launcher = build_launcher_zig(target, stage)
+        launchers = build_launchers_zig(targets, stage, env)
         results: list[tuple[BuildSpec, Path]] = []
         for spec in specs:
             print(f"==> Packaging {spec.id}")
-            wheel = package_container(spec, stage, image, launcher)
+            wheel = package_container(spec, stage, container_image(spec.target), launchers[spec.target.id])
+            results.append((spec, wheel))
+        return results
+    finally:
+        if not keep_stage:
+            shutil.rmtree(stage, ignore_errors=True)
+
+
+def build_windows_group(
+    specs: list[BuildSpec],
+    keep_stage: bool,
+) -> list[tuple[BuildSpec, Path]]:
+    """Build Windows wheels, sharing one cargo-xwin invocation."""
+
+    targets = [spec.target for spec in specs]
+    print(f"==> Preparing {', '.join(target.id for target in targets)}")
+    stage = prepare_stage("windows")
+    try:
+        launchers = build_launchers_xwin(targets, stage)
+        results: list[tuple[BuildSpec, Path]] = []
+        for spec in specs:
+            print(f"==> Packaging {spec.id}")
+            output = BUILD_DIR / "dist" / spec.safe_name
+            output.mkdir(parents=True, exist_ok=True)
+            for stale in output.glob("*.whl"):
+                stale.unlink()
+            wheel = build_wheel(stage, launchers[spec.target.id], spec.target.wheel_platform, output)
             results.append((spec, wheel))
         return results
     finally:
@@ -462,19 +518,28 @@ def main() -> int:
         return 0
 
     failures: list[str] = []
-    groups: dict[str, list[BuildSpec]] = {}
-    for spec in specs:
-        groups.setdefault(spec.target.id, []).append(spec)
+    cross_specs = [spec for spec in specs if spec.target.build == "cross"]
+    windows_specs = [spec for spec in specs if spec.target.build != "cross" and spec.target.os == "windows" and host_os() != "windows"]
+    cross_ids = {spec.id for spec in cross_specs}
+    windows_ids = {spec.id for spec in windows_specs}
+    native_specs = [spec for spec in specs if spec.id not in cross_ids and spec.id not in windows_ids]
 
-    for group in groups.values():
-        target = group[0].target
+    build_units: list[tuple[list[BuildSpec], object]] = []
+    cross_groups: dict[str, list[BuildSpec]] = {}
+    for spec in cross_specs:
+        cross_groups.setdefault(spec.target.environment, []).append(spec)
+    for environment, group in cross_groups.items():
+        build_units.append((group, lambda environment=environment, group=group: build_cross_group(environment, group, args.keep_stage)))
+    if windows_specs:
+        build_units.append((windows_specs, lambda: build_windows_group(windows_specs, args.keep_stage)))
+    for spec in native_specs:
+        build_units.append(([spec], lambda spec=spec: build_native_group([spec], args.keep_stage)))
+
+    for unit_specs, builder in build_units:
         try:
-            if target.build == "cross":
-                results = build_cross_group(group, args.keep_stage)
-            else:
-                results = build_native_group(group, args.keep_stage)
+            results = builder()
         except (OSError, RuntimeError, subprocess.SubprocessError) as error:
-            for spec in group:
+            for spec in unit_specs:
                 failures.append(f"{spec.id}: {error}")
                 print(f"ERROR {spec.id}: {error}", file=sys.stderr)
             continue

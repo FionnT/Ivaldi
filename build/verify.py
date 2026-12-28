@@ -210,7 +210,7 @@ def smoke_container(wheel: Path, spec: BuildSpec) -> None:
     if not target.container_image:
         raise RuntimeError(f"target {target.id} has no container_image")
 
-    image = f"ivaldi-cross:{target.id}"
+    image = target.container_image
     wheel_directory = wheel.parent
     script = f"""
 set -euxo pipefail
