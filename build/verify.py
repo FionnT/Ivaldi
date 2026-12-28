@@ -78,38 +78,62 @@ def require_member(archive: zipfile.ZipFile, prefix: str, suffix: str) -> str:
 
 def inspect_wheel(wheel: Path, spec: BuildSpec) -> None:
     tags = wheel_tags(wheel)
-    expected = {f"{abi}-{spec.target.wheel_platform}" for abi in spec.expected_abi_tags}
-    if not tags & expected:
-        raise RuntimeError(f"wheel tags {sorted(tags)} do not contain the expected {sorted(expected)}")
+    expected = spec.expected_platform_tag
+    if tags != {expected}:
+        raise RuntimeError(f"wheel tags {sorted(tags)} do not match the expected {expected!r}")
 
     with zipfile.ZipFile(wheel) as archive:
+        names = archive.namelist()
+        for required in ("ivaldi/__init__.py", "ivaldi/__main__.py", "ivaldi/_ivaldi.py"):
+            if required not in names:
+                raise RuntimeError(f"wheel is missing {required}")
+        if any(name.startswith("ivaldi/.tools/") for name in names):
+            raise RuntimeError("wheel must not bundle local tool caches")
+        extension_files = [name for name in names if name.startswith("ivaldi/_ivaldi.") and name != "ivaldi/_ivaldi.py"]
+        if extension_files:
+            raise RuntimeError(f"wheel unexpectedly contains CPython extension files: {extension_files}")
         launcher_suffix = ".exe" if spec.target.os == "windows" else ""
-        extension_suffix = ".pyd" if spec.target.os == "windows" else ".so"
         launcher = require_member(archive, "ivaldi/_bin/ivaldi-launcher", launcher_suffix)
-        extension = require_member(archive, "ivaldi/_ivaldi", extension_suffix)
 
         if spec.target.os == "linux":
             expected_machine = ELF_MACHINE.get(spec.target.architecture)
-            if expected_machine is None:
-                return
-            for member in (launcher, extension):
-                machine = elf_machine(archive.read(member)[:64])
+            if expected_machine is not None:
+                machine = elf_machine(archive.read(launcher)[:64])
                 if machine != expected_machine:
-                    raise RuntimeError(f"{member} has ELF machine {machine}; expected {expected_machine} for {spec.target.architecture}")
+                    raise RuntimeError(f"{launcher} has ELF machine {machine}; expected {expected_machine} for {spec.target.architecture}")
         elif spec.target.os == "windows":
             expected_machine = PE_MACHINE.get(spec.target.architecture)
-            if expected_machine is None:
-                return
-            for member in (launcher, extension):
-                machine = pe_machine(archive.read(member)[:4096])
+            if expected_machine is not None:
+                machine = pe_machine(archive.read(launcher)[:4096])
                 if machine != expected_machine:
-                    raise RuntimeError(f"{member} has PE machine 0x{machine:x}; expected 0x{expected_machine:x} for {spec.target.architecture}")
+                    raise RuntimeError(f"{launcher} has PE machine 0x{machine:x}; expected 0x{expected_machine:x} for {spec.target.architecture}")
 
 
 def native_python(venv: Path) -> Path:
     if os.name == "nt":
         return venv / "Scripts" / "python.exe"
     return venv / "bin" / "python"
+
+
+def install_wheel_venv(uv: str, venv: Path, python_tag: str, wheel: Path, env: dict[str, str]) -> Path:
+    subprocess.run([uv, "python", "install", python_tag], env=env, check=True)
+    subprocess.run(
+        [
+            uv,
+            "venv",
+            "--clear",
+            str(venv),
+            "--python",
+            python_tag,
+            "--python-preference",
+            "only-managed",
+        ],
+        env=env,
+        check=True,
+    )
+    python = native_python(venv)
+    subprocess.run([uv, "pip", "install", "--python", str(python), str(wheel)], env=env, check=True)
+    return python
 
 
 def smoke_native(wheel: Path, spec: BuildSpec) -> None:
@@ -121,38 +145,7 @@ def smoke_native(wheel: Path, spec: BuildSpec) -> None:
         env["UV_PYTHON_ARCH"] = "x86"
 
     venv = BUILD_DIR / "work" / f"{spec.safe_name}-smoke"
-    subprocess.run([uv, "python", "install", spec.python_tag], env=env, check=True)
-    subprocess.run(
-        [
-            uv,
-            "venv",
-            "--clear",
-            str(venv),
-            "--python",
-            spec.python_tag,
-            "--python-preference",
-            "only-managed",
-        ],
-        env=env,
-        check=True,
-    )
-    python = native_python(venv)
-    subprocess.run(
-        [uv, "pip", "install", "--python", str(python), str(wheel)],
-        env=env,
-        check=True,
-    )
-    if spec.lane.gil_disabled:
-        subprocess.run(
-            [
-                str(python),
-                "-c",
-                'import sysconfig; assert sysconfig.get_config_var("Py_GIL_DISABLED")',
-            ],
-            env=env,
-            cwd=venv,
-            check=True,
-        )
+    python = install_wheel_venv(uv, venv, "python3.11", wheel, env)
     env.pop("PYTHONPATH", None)
     subprocess.run(
         [str(python), "-c", "import ivaldi; assert ivaldi.version()"],
@@ -171,8 +164,21 @@ def smoke_native(wheel: Path, spec: BuildSpec) -> None:
         check=True,
     )
 
+    free_threaded_venv = BUILD_DIR / "work" / f"{spec.safe_name}-smoke-freethreaded"
+    free_threaded_python = install_wheel_venv(uv, free_threaded_venv, "python3.15t", wheel, env)
+    subprocess.run(
+        [
+            str(free_threaded_python),
+            "-c",
+            'import sysconfig; assert sysconfig.get_config_var("Py_GIL_DISABLED"); import ivaldi; assert ivaldi.version()',
+        ],
+        env=env,
+        cwd=free_threaded_venv,
+        check=True,
+    )
 
-def smoke_container(wheel: Path, spec: BuildSpec, manifest: Manifest) -> None:
+
+def smoke_container(wheel: Path, spec: BuildSpec) -> None:
     target = spec.target
     if target.build != "cross":
         raise RuntimeError("Docker smoke tests are currently implemented for container targets only")
@@ -183,16 +189,16 @@ def smoke_container(wheel: Path, spec: BuildSpec, manifest: Manifest) -> None:
     wheel_directory = wheel.parent
     script = f"""
 set -euxo pipefail
-uv venv /tmp/ivaldi-smoke --python "{spec.python_tag}" --python-preference only-managed
-uv pip install --python /tmp/ivaldi-smoke/bin/python "/wheels/{wheel.name}"
-if [ "{spec.lane.gil_disabled}" = "True" ]; then
-  /tmp/ivaldi-smoke/bin/python - <<'PY'
-import sysconfig
-assert sysconfig.get_config_var("Py_GIL_DISABLED"), "interpreter is not free-threaded"
-PY
-fi
+PY=/opt/python/cp311-cp311/bin/python
+rm -rf /tmp/ivaldi-smoke
+"$PY" -m venv /tmp/ivaldi-smoke
+/tmp/ivaldi-smoke/bin/python -m pip install --no-deps "/wheels/{wheel.name}"
 /tmp/ivaldi-smoke/bin/python -c 'import ivaldi; assert ivaldi.version()'
 /tmp/ivaldi-smoke/bin/python /project/scripts/check_clean_install.py "/wheels/{wheel.name}"
+FT=/opt/python/cp315-cp315t/bin/python
+rm -rf /tmp/ivaldi-ft
+"$FT" -m pip install --no-deps --target /tmp/ivaldi-ft "/wheels/{wheel.name}"
+PYTHONPATH=/tmp/ivaldi-ft "$FT" -c 'import sysconfig; assert sysconfig.get_config_var("Py_GIL_DISABLED"); import ivaldi; assert ivaldi.version()'
 """
 
     subprocess.run(
@@ -219,8 +225,6 @@ def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--wheel", required=True)
     parser.add_argument("--target-id", required=True)
-    parser.add_argument("--lane-id", required=True)
-    parser.add_argument("--python", required=True)
     parser.add_argument("--smoke", action="store_true")
     return parser.parse_args()
 
@@ -229,15 +233,14 @@ def main() -> int:
     args = parse_args()
     manifest = Manifest.load(ROOT / "targets.toml")
     target = manifest.target(args.target_id)
-    lane = manifest.lanes[args.lane_id]
-    spec = BuildSpec(target=target, lane=lane, python_version=args.python)
+    spec = BuildSpec(target=target)
 
     inspect_wheel(Path(args.wheel).resolve(), spec)
     print(f"Wheel tags, contents, and binary architecture are correct for {spec.id}")
 
     if args.smoke:
         if spec.target.build == "cross":
-            smoke_container(Path(args.wheel).resolve(), spec, manifest)
+            smoke_container(Path(args.wheel).resolve(), spec)
         else:
             smoke_native(Path(args.wheel).resolve(), spec)
         print(f"Target smoke test passed for {spec.id}")

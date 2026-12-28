@@ -1,45 +1,21 @@
 # Wheel publication policy for Ivaldi.
 #
-# A "required" target must have every listed Python lane built, published, and
-# verified for each release. "candidate" targets are intended to become
-# required once their toolchain and verification path work. "excluded" entries
-# record platforms that cannot provide Ivaldi's execution model; they are not
-# merely missing CI runners.
+# A "required" target must have its wheel built, published, and verified for
+# each release. "candidate" targets are intended to become required once their
+# toolchain and verification path work. "excluded" entries record platforms
+# that cannot provide Ivaldi's execution model; they are not merely missing CI
+# runners.
 #
+# Each target produces one CPython-version-independent `py3-none-<platform>`
+# wheel containing the native launcher/CLI binary and pure-Python package shim.
 # Verification always includes pip resolution against the target's wheel tags
-# and inspection of the launcher and extension binaries. "native" additionally
-# runs installation and launcher tests on that platform. "emulated" runs those
-# tests in a target userspace under QEMU; platform-specific integration tests
-# still require native coverage.
+# and inspection of the native binary. "native" additionally runs installation
+# and launcher tests on that platform. "emulated" runs those tests in a target
+# userspace under QEMU; platform-specific integration tests still require native
+# coverage.
 
 schema_version = 1
 
-[python]
-implementation = "cpython"
-requires = ">=3.11,<4.0"
-
-# The stable-ABI build produces one wheel per platform for all supported
-# CPython versions.
-[[python.lanes]]
-id = "cpython-abi3"
-kind = "stable-abi"
-minimum = "3.11"
-abi3 = true
-gil_disabled = false
-
-# GIL-disabled CPython has a distinct, version-specific ABI. Pip does not use
-# abi3 wheels on these interpreters, so each listed version needs its own wheel
-# per platform, built with a free-threading-capable PyO3 configuration.
-[[python.lanes]]
-id = "cpython-freethreaded"
-kind = "gil-disabled"
-minimum = "3.14"
-versions = ["3.14", "3.15"]
-abi3 = false
-gil_disabled = true
-
-# Mainstream platforms. Linux targets without a native runner build inside an
-# emulated target userspace container and run installation tests there.
 [[targets]]
 id = "linux-glibc-x86_64"
 status = "required"
@@ -51,7 +27,6 @@ wheel_platform = "manylinux_2_28_x86_64"
 container_image = "quay.io/pypa/manylinux_2_28_x86_64"
 build = "cross"
 test = "emulated"
-python_lanes = ["cpython-abi3", "cpython-freethreaded"]
 
 [[targets]]
 id = "linux-glibc-aarch64"
@@ -64,7 +39,6 @@ wheel_platform = "manylinux_2_28_aarch64"
 container_image = "quay.io/pypa/manylinux_2_28_aarch64"
 build = "cross"
 test = "emulated"
-python_lanes = ["cpython-abi3", "cpython-freethreaded"]
 notes = "Covers Fedora Workstation on ARM64 as well as other glibc distributions."
 
 [[targets]]
@@ -78,7 +52,6 @@ wheel_platform = "musllinux_1_2_x86_64"
 container_image = "quay.io/pypa/musllinux_1_2_x86_64"
 build = "cross"
 test = "emulated"
-python_lanes = ["cpython-abi3", "cpython-freethreaded"]
 
 [[targets]]
 id = "linux-musl-aarch64"
@@ -91,7 +64,6 @@ wheel_platform = "musllinux_1_2_aarch64"
 container_image = "quay.io/pypa/musllinux_1_2_aarch64"
 build = "cross"
 test = "emulated"
-python_lanes = ["cpython-abi3", "cpython-freethreaded"]
 
 [[targets]]
 id = "macos-x86_64"
@@ -103,7 +75,6 @@ rust_target = "x86_64-apple-darwin"
 wheel_platform = "macosx_10_12_x86_64"
 build = "native"
 test = "native"
-python_lanes = ["cpython-abi3", "cpython-freethreaded"]
 
 [[targets]]
 id = "macos-aarch64"
@@ -115,7 +86,6 @@ rust_target = "aarch64-apple-darwin"
 wheel_platform = "macosx_11_0_arm64"
 build = "native"
 test = "native"
-python_lanes = ["cpython-abi3", "cpython-freethreaded"]
 
 [[targets]]
 id = "windows-x86_64"
@@ -127,7 +97,6 @@ rust_target = "x86_64-pc-windows-msvc"
 wheel_platform = "win_amd64"
 build = "native"
 test = "native"
-python_lanes = ["cpython-abi3", "cpython-freethreaded"]
 
 [[targets]]
 id = "windows-aarch64"
@@ -139,7 +108,6 @@ rust_target = "aarch64-pc-windows-msvc"
 wheel_platform = "win_arm64"
 build = "native"
 test = "native"
-python_lanes = ["cpython-abi3", "cpython-freethreaded"]
 
 # Additional architectures. These are attempted rather than assumed
 # unsupported; a target leaves this section only after a requirement has been
@@ -155,7 +123,6 @@ wheel_platform = "manylinux_2_31_armv7l"
 container_image = "quay.io/pypa/manylinux_2_31_armv7l"
 build = "cross"
 test = "emulated"
-python_lanes = ["cpython-abi3", "cpython-freethreaded"]
 
 [[targets]]
 id = "linux-glibc-ppc64le"
@@ -168,7 +135,6 @@ wheel_platform = "manylinux_2_28_ppc64le"
 container_image = "quay.io/pypa/manylinux_2_28_ppc64le"
 build = "cross"
 test = "emulated"
-python_lanes = ["cpython-abi3", "cpython-freethreaded"]
 
 [[targets]]
 id = "linux-glibc-s390x"
@@ -181,7 +147,6 @@ wheel_platform = "manylinux_2_28_s390x"
 container_image = "quay.io/pypa/manylinux_2_28_s390x"
 build = "cross"
 test = "emulated"
-python_lanes = ["cpython-abi3", "cpython-freethreaded"]
 
 [[targets]]
 id = "linux-glibc-riscv64"
@@ -194,7 +159,6 @@ wheel_platform = "manylinux_2_39_riscv64"
 container_image = "quay.io/pypa/manylinux_2_39_riscv64"
 build = "cross"
 test = "emulated"
-python_lanes = ["cpython-abi3", "cpython-freethreaded"]
 notes = "Uses the official manylinux_2_39 riscv64 image, which PyPA currently marks alpha."
 
 [[targets]]
@@ -207,7 +171,6 @@ rust_target = "i686-pc-windows-msvc"
 wheel_platform = "win32"
 build = "native"
 test = "native"
-python_lanes = ["cpython-abi3", "cpython-freethreaded"]
 notes = "Built on a Windows x64 host with the i686 MSVC target and 32-bit Python; tested under WOW64."
 
 # Platform classes where a Rust target exists but Ivaldi's core operation cannot

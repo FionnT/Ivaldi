@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build a platform-tagged Ivaldi wheel containing the native launcher host and PyO3 extension."""
+"""Build a platform-specific Ivaldi wheel containing the native launcher/CLI binary."""
 
 from __future__ import annotations
 
@@ -8,16 +8,20 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "build"))
+
+from manifest import Manifest, host_target  # ty: ignore[import-not-found]
+from wheel_builder import build_wheel  # ty: ignore[import-not-found]
 
 
-def build() -> None:
-    subprocess.run([sys.executable, str(ROOT / "scripts/build_rust.py")], cwd=ROOT, check=True)
-    subprocess.run(
-        [sys.executable, "-m", "maturin", "build", "--release", "--out", str(ROOT / "dist")],
-        cwd=ROOT,
-        check=True,
-    )
+def build() -> Path:
+    subprocess.run([sys.executable, str(ROOT / "scripts" / "build_rust.py")], cwd=ROOT, check=True)
+    manifest = Manifest.load(ROOT / "targets.toml")
+    target = host_target(manifest)
+    binary = ROOT / "ivaldi" / "_bin" / target.launcher_host_name
+    wheel = build_wheel(ROOT, binary, target.wheel_platform, ROOT / "dist")
+    return Path(wheel)
 
 
 if __name__ == "__main__":
-    build()
+    print(build())

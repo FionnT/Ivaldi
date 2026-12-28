@@ -66,5 +66,5 @@ jobs:
           TARGET: ${{ matrix.target }}
         run: |
           uv venv build/keychain-venv --python 3.11 --python-preference only-managed
-          uv pip install --python build/keychain-venv/bin/python "build/dist/${TARGET}-cpython-abi3-3.11"/ivaldi-*.whl
+          uv pip install --python build/keychain-venv/bin/python "build/dist/${TARGET}"/ivaldi-*.whl
           build/keychain-venv/bin/python scripts/check_macos_keychain.py

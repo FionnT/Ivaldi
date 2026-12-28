@@ -1,6 +1,7 @@
 pub mod admin;
 pub mod assemble;
 pub mod build;
+pub mod cli;
 pub mod collect;
 pub mod commands;
 pub mod config;

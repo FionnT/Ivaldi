@@ -18,11 +18,10 @@ The native launcher host is built from `crates/ivaldi-launcher` with `cargo buil
 
 The implementation is split into a Rust workspace under `crates/`:
 
-- `crates/ivaldi-core`: settings/config parsing, platform paths, build orchestration, file collection, wheel/version handling, payload assembly, native resource rewriting, installer/runtime logic, and command execution.
-- `crates/ivaldi-launcher`: the native launcher host binary embedded into generated launchers.
-- `crates/ivaldi-python`: the PyO3 extension exposing the public Python API through `ivaldi._ivaldi`.
+- `crates/ivaldi-core`: settings/config parsing, platform paths, build orchestration, file collection, wheel/version handling, payload assembly, native resource rewriting, installer/runtime logic, command execution, and the native CLI bridge.
+- `crates/ivaldi-launcher`: the native launcher/CLI binary embedded into generated launchers and packaged in Ivaldi wheels.
 
-The Python package is only a thin shim (`ivaldi/__init__.py` and `ivaldi/__main__.py`). Run `python scripts/build_rust.py` to build both the launcher host and PyO3 extension into the local package tree, or `python scripts/build_wheel.py` to build a platform-tagged wheel containing both artifacts.
+The Python package is a pure-Python shim (`ivaldi/__init__.py`, `ivaldi/__main__.py`, and `ivaldi/_ivaldi.py`). It invokes the bundled native binary through a JSON-backed bridge, so one `py3-none-<platform>` wheel works across CPython versions, including free-threaded builds. Run `python scripts/build_rust.py` to build the native launcher/CLI into the local package tree, or `python scripts/build_wheel.py` to build a platform-tagged wheel containing it.
 
 Set `app.mode` to `proxy` (default) to spawn the managed Python interpreter, or `executor` to load the UV-managed shared `libpython` into the launcher process and execute the wrapped application in-process.
 
@@ -42,10 +41,10 @@ See [SECURITY.md](SECURITY.md) for the security architecture, trust model, harde
 
 ## Development
 
-Requirements: Rust stable (with `rustfmt`, `clippy`, and `llvm-tools-preview`) and Python 3.11+ with Poetry and `maturin`.
+Requirements: Rust stable (with `rustfmt`, `clippy`, and `llvm-tools-preview`) and Python 3.11+ with Poetry.
 
 ```console
-# Build the native launcher host and PyO3 extension into the package tree
+# Build the native launcher/CLI binary into the package tree
 python scripts/build_rust.py
 
 # Run tests and strict lint checks
@@ -54,7 +53,7 @@ cargo clippy --all-targets --all-features --workspace -- -D warnings
 cargo test --release --workspace
 pytest -q
 
-# Build a platform-tagged wheel containing the launcher host and extension
+# Build a platform-tagged wheel containing the launcher/CLI binary
 python scripts/build_wheel.py
 
 # Verify a wheel installs and builds a demo app without Rust or uv on PATH

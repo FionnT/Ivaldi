@@ -1,8 +1,8 @@
 from pathlib import Path
 
-from ivaldi._ivaldi import application, build, install, main, run, version  # ty: ignore[import-not-found]
+from ivaldi._ivaldi import USAGE, application, build, install, main, run, version
 
 location = Path(__file__).parent
-usage = "Usage: ivaldi {build,install,run} [args ...]"
+usage = USAGE
 
 __all__ = ["application", "build", "install", "location", "main", "run", "usage", "version"]

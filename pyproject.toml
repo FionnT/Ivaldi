@@ -16,16 +16,13 @@ run = "ivaldi:run"
 install = "ivaldi:install"
 
 [build-system]
-requires = ["maturin>=1.17.0,<2.0.0"]
-build-backend = "maturin"
+requires = ["poetry-core>=2.0.0"]
+build-backend = "poetry.core.masonry.api"
 
 [tool.poetry]
 packages = [{ include = "ivaldi", from = "." }]
 include = [
   { path = "ivaldi/_bin/*", format = [
-    "wheel",
-  ] },
-  { path = "ivaldi/_ivaldi*", format = [
     "wheel",
   ] },
   { path = "crates/**/*", format = [
@@ -42,20 +39,11 @@ include = [
   ] },
 ]
 
-[tool.maturin]
-manifest-path = "crates/ivaldi-python/Cargo.toml"
-python-source = "."
-module-name = "ivaldi._ivaldi"
-features = ["pyo3/extension-module"]
-include = ["ivaldi/_bin/*"]
-exclude = ["ivaldi/dist/*"]
-
 [tool.coverage.run]
 relative_files = true
 
 [dependency-groups]
 dev = [
-  "maturin (>=1.17.0,<2.0.0)",
   "ruff (>=0.17.8,<0.18.0)",
   "pytest (>=9.2.0,<10.0.0)",
   "ty (>=1.5.0,<2.0.0)",
