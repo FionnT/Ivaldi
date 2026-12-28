@@ -2,6 +2,8 @@ use anyhow::{Context, Result};
 use std::fs;
 use std::path::Path;
 
+use crate::target::BuildTarget;
+
 pub fn prepare_build(project: &Path, stage: &Path, dist: &Path) -> Result<()> {
     for directory in [stage, dist] {
         if directory.exists() {
@@ -58,6 +60,26 @@ pub fn dependency_wheel_command(
     requirement: &str,
     dist: &str,
 ) -> Vec<String> {
+    dependency_wheel_command_for_target(
+        uv,
+        uv_build_args,
+        uvx_build_args,
+        python_version,
+        requirement,
+        dist,
+        None,
+    )
+}
+
+pub fn dependency_wheel_command_for_target(
+    uv: &str,
+    uv_build_args: &[String],
+    uvx_build_args: &[String],
+    python_version: Option<&str>,
+    requirement: &str,
+    dist: &str,
+    target: Option<&BuildTarget>,
+) -> Vec<String> {
     let mut command = vec![uv.to_string()];
     command.extend(uv_build_args.iter().cloned());
     command.extend(["tool".to_string(), "run".to_string()]);
@@ -72,9 +94,36 @@ pub fn dependency_wheel_command(
         "pip".to_string(),
         "wheel".to_string(),
         requirement.to_string(),
-        "--wheel-dir".to_string(),
-        dist.to_string(),
     ]);
+    if let Some(target) = target {
+        let requested = python_version
+            .unwrap_or_default()
+            .trim()
+            .trim_start_matches('v');
+        let (base, free_threaded) = match requested.strip_suffix('t') {
+            Some(base) => (base, true),
+            None => (requested, false),
+        };
+        let version = base.split('.').take(2).collect::<Vec<_>>().join(".");
+        let mut abi = format!("cp{}", version.replace('.', ""));
+        if free_threaded {
+            abi.push('t');
+        }
+        for platform in target.pip_platforms() {
+            command.push("--platform".to_string());
+            command.push(platform);
+        }
+        command.extend([
+            "--python-version".to_string(),
+            version,
+            "--implementation".to_string(),
+            "cp".to_string(),
+            "--abi".to_string(),
+            abi,
+            "--only-binary=:all:".to_string(),
+        ]);
+    }
+    command.extend(["--wheel-dir".to_string(), dist.to_string()]);
     command
 }
 
@@ -272,6 +321,42 @@ mod tests {
         assert_eq!(command.last().map(String::as_str), Some("dist"));
         let without_python = dependency_wheel_command("uv", &[], &[], None, "req", "dist");
         assert!(!without_python.contains(&"--python".to_string()));
+
+        let target = BuildTarget::parse("linux", "aarch64-unknown-linux-gnu")?;
+        let targeted = dependency_wheel_command_for_target(
+            "uv",
+            &[],
+            &[],
+            Some("3.14.5"),
+            "req",
+            "dist",
+            Some(target),
+        );
+        let joined = targeted.join(" ");
+        assert!(
+            joined.contains("--platform manylinux_2_28_aarch64"),
+            "{joined}"
+        );
+        assert!(joined.contains("--python-version 3.14"), "{joined}");
+        assert!(joined.contains("--implementation cp"), "{joined}");
+        assert!(joined.contains("--abi cp314"), "{joined}");
+        assert!(joined.contains("--only-binary=:all:"), "{joined}");
+
+        let free_threaded = dependency_wheel_command_for_target(
+            "uv",
+            &[],
+            &[],
+            Some("3.15t"),
+            "req",
+            "dist",
+            Some(target),
+        )
+        .join(" ");
+        assert!(
+            free_threaded.contains("--python-version 3.15"),
+            "{free_threaded}"
+        );
+        assert!(free_threaded.contains("--abi cp315t"), "{free_threaded}");
         Ok(())
     }
 

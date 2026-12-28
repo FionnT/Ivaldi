@@ -212,6 +212,10 @@ pub fn resolve_release() -> Result<String> {
     resolve_release_for(std::env::consts::OS, std::env::consts::ARCH, is_musl())
 }
 
+pub fn resolve_release_for_target(target: &crate::target::BuildTarget) -> Result<String> {
+    resolve_release_for(target.uv_os_name(), target.arch, target.is_musl())
+}
+
 fn resolve_release_for(os: &str, arch: &str, musl: bool) -> Result<String> {
     let artifact = match (os, arch) {
         ("macos", "aarch64") => "uv-aarch64-apple-darwin.tar.gz",

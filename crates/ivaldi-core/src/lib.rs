@@ -5,12 +5,14 @@ pub mod collect;
 pub mod commands;
 pub mod config;
 pub mod install;
+pub mod launcher_hosts;
 pub mod metadata;
 pub mod paths;
 pub mod payload;
 pub mod run;
 pub mod security;
 pub mod settings;
+pub mod target;
 pub mod version;
 
 /// Give forked children time to exec and release inherited write descriptors after tests write

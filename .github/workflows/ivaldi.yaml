@@ -5,28 +5,81 @@ on:
 permissions:
   contents: read
 jobs:
-  build-wheels:
-    name: Build platform wheels
-    strategy:
-      fail-fast: true
-      matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
-    runs-on: ${{ matrix.os }}
+  prepare-matrix:
+    name: Prepare release target matrix
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.matrix.outputs.matrix }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.event.release.tag_name }}
-      - uses: ./.github/actions/setup-toolchain
+      - name: Compute required targets
+        id: matrix
+        shell: bash
+        run: echo "matrix=$(python3 build/release_matrix.py)" >> "$GITHUB_OUTPUT"
+
+  build-wheels:
+    name: Build ${{ matrix.target }}
+    needs: prepare-matrix
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.prepare-matrix.outputs.matrix) }}
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.release.tag_name }}
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v6
+        with:
+          python-version: "3.12"
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: stable
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            ~/.cargo/bin/cross
+            build/cache/uv
+          key: ${{ runner.os }}-${{ matrix.target }}-wheels-${{ hashFiles('Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-${{ matrix.target }}-wheels-
+      - uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130 # v3
+        if: matrix.qemu
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6
+        if: matrix.build == 'native'
+        with:
+          version: "0.14.0"
+      - name: Install cross
+        if: matrix.build == 'cross'
+        shell: bash
+        run: |
+          if ! command -v cross >/dev/null 2>&1; then
+            cargo install --git https://github.com/cross-rs/cross --rev c6efdb2f20a51d552338ba95cbc51de406a944aa --locked cross
+          fi
       - name: Set version from release tag
         shell: bash
         env:
           RELEASE_TAG: ${{ github.event.release.tag_name }}
-        run: poetry run python scripts/set_version.py "${RELEASE_TAG}"
-      - uses: ./.github/actions/build-wheel
+        run: python scripts/set_version.py "${RELEASE_TAG}"
+      - name: Build and verify target wheels
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+          SMOKE: ${{ matrix.smoke }}
+        run: |
+          args=(--target "$TARGET" --verify)
+          if [ "$SMOKE" = "true" ]; then
+            args+=(--smoke)
+          fi
+          python build/build.py "${args[@]}"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: wheels-${{ matrix.os }}
-          path: dist/*.whl
+          name: wheels-${{ matrix.target }}
+          path: build/dist/**/*.whl
+
   publish-to-pypi:
     name: Publish to PyPI
     needs: build-wheels

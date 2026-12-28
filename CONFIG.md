@@ -44,6 +44,7 @@ alias = "my-app"
 location = "com.example.my-app"
 add_to_path = true
 admin = false
+# targets = ["aarch64-apple-darwin"] # optional; omit to build all supported targets
 
 [linux]
 name = "My Application"
@@ -51,6 +52,7 @@ alias = "my-app"
 location = "my-app"
 add_to_path = true
 admin = false
+targets = ["x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu"] # optional subset
 
 [windows]
 name = "My Application"
@@ -58,6 +60,7 @@ alias = "my-app"
 location = "MyApplication"
 add_to_path = true
 admin = false
+# targets = ["x86_64-pc-windows-msvc"] # optional; omit to build all supported targets
 ```
 
 The same configuration can live under `[tool.ivaldi]` in `pyproject.toml`. Prefix each section with `tool.ivaldi`:
@@ -121,6 +124,7 @@ Per-platform settings. `[darwin]` is used on macOS, `[linux]` on Linux, and `[wi
 | `alias` | string | Command alias name. On Unix-like systems, Ivaldi adds an idempotent managed alias pointing to the copied launcher (locating the active shell's startup file: `.zshrc`, `.bash_profile`, `.bashrc`, Fish's `config.fish`, or `.profile` as applicable). When `add_to_path` is false no command alias is installed. Must be a command name without path components. |
 | `add_to_path` | bool (default `true`) | When true, Ivaldi copies the launcher into the platform bin directory (`~/.local/bin` on macOS and Linux, `%LOCALAPPDATA%\Microsoft\WindowsApps` on Windows). |
 | `admin` | `true` \| `false` \| `"install"` \| `"run"` (default `false`) | Requires sudo/administrator privileges for installation or application runs. `install` requires elevation only for first-run installation and exits after installation; `run` requires elevation only for running the installed application; `true` requires it for both; `false` never requires it. Ivaldi does not elevate itself — it stops and asks to be rerun with sudo (or as Administrator on Windows). |
+| `targets` | list of target triples (default: all supported targets for that OS) | Rust target triples to build launchers for. Supported triples: `[linux]` — `x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu`, `x86_64-unknown-linux-musl`, `aarch64-unknown-linux-musl`, `armv7-unknown-linux-gnueabihf`, `powerpc64le-unknown-linux-gnu`, `s390x-unknown-linux-gnu`, `riscv64gc-unknown-linux-gnu`; `[darwin]` — `x86_64-apple-darwin`, `aarch64-apple-darwin`; `[windows]` — `x86_64-pc-windows-msvc`, `aarch64-pc-windows-msvc`, `i686-pc-windows-msvc`. When omitted or empty, Ivaldi builds all supported targets for that OS. Names must belong to the section's OS; invalid or cross-OS names fail at parse time, and duplicates are deduplicated. A subset limits builds to those targets. `ivaldi build` writes one launcher per target to `dist/<target-triple>/<alias>-<target-triple>` (or `<alias>-<target-triple>.exe` on Windows) under the wrapped project; each target also uses an internal staging directory under the installed Ivaldi package's `dist/<target-triple>/`. For each target, Ivaldi finds the matching native launcher host from `_bin/<target-triple>/ivaldi-launcher` (or `.exe`) if present, the host target's local launcher (including `IVALDI_LAUNCHER_HOST` and `target/release` dev paths), or a checksum-verified launcher host extracted from the published Ivaldi wheel for that target and cached in the user cache directory (override with `IVALDI_LAUNCHER_HOST_CACHE`). Pure-Python project wheels (`-none-any.whl`) can be built for foreign targets on the host; a platform-specific project wheel with foreign targets fails with an error asking you to remove foreign targets from `[os].targets` or build on each target host. With `app.build.include_wheels = true`, dependency wheels are resolved for the target platform (using `--platform` and `--only-binary=:all:` for non-host targets), so packages without published target wheels fail with guidance to supply wheels or build on that target; `app.build.all_extras` and free-threaded Python ABI selection (such as `3.14t`) are respected. Target lists containing only the host target remain the low-friction path for projects with native extensions or sdists. |
 
 ### `[launcher]`
 
@@ -136,5 +140,6 @@ Native launcher metadata and icon settings. Relative icon paths are resolved fro
 ## Environment and tooling notes
 
 - `uv.version` is honored for all build operations: Ivaldi uses a `uv` from `PATH` only when its version matches the configured `uv.version`; otherwise it uses (and downloads if needed) `.tools/<uv.version>/bin/uv`.
-- `IVALDI_LAUNCHER_HOST` can point at a specific native launcher host binary when building during development.
+- `IVALDI_LAUNCHER_HOST` can point at a specific native launcher host binary when building during development; it only applies to the host target.
+- `IVALDI_LAUNCHER_HOST_CACHE` overrides the cache root for checksum-verified launcher hosts fetched from published Ivaldi wheels for non-host targets (default root: `ivaldi/launcher-hosts` under the user cache directory; hosts are stored under `<root>/<version>/<target-triple>/`).
 - Run the generated launcher with `--uninstall` to remove its installed runtime, copied command, and managed shell alias. The option is available before or after installation and can be run more than once. Applications configured with `admin = "install"` or `admin = true` must be uninstalled with the required privileges.

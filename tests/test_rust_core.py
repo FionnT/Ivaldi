@@ -2,6 +2,7 @@
 import gzip
 import hashlib
 import io
+import json
 import platform
 import struct
 import tarfile
@@ -65,6 +66,9 @@ def test_pyo3_settings_and_toml_helpers(temp_path):
     write_config(config, mode="proxy")
     parsed = _ivaldi.parse_settings_json_rs(str(config), platform.system().lower())
     assert '"app":{"mode":"proxy"' in parsed
+    settings = json.loads(parsed)
+    assert isinstance(settings["platform"]["targets"], list)
+    assert settings["platform"]["targets"]
     assert _ivaldi.format_toml_key("company name") == '"company name"'
     assert _ivaldi.format_toml_value('["one", "two"]') == '["one", "two"]'
     destination = temp_path / "generated.toml"
@@ -107,7 +111,6 @@ def test_pyo3_assemble_launcher_writes_payload(temp_path):
 
 
 def test_schema_uses_native_launcher_section():
-    import json
     from pathlib import Path
 
     schema = json.loads((Path(__file__).resolve().parents[1] / "ivaldi.schema.json").read_text(encoding="utf-8"))
@@ -118,3 +121,22 @@ def test_schema_uses_native_launcher_section():
     security = schema["$defs"]["app"]["properties"]["security"]
     assert security["enum"] == ["default", "install", "runtime"]
     assert security["default"] == "default"
+    targets = schema["$defs"]["platform"]["properties"]["targets"]
+    assert targets["type"] == "array"
+    items = targets["items"]
+    assert items["type"] == "string"
+    assert {
+        "x86_64-unknown-linux-gnu",
+        "aarch64-unknown-linux-gnu",
+        "x86_64-unknown-linux-musl",
+        "aarch64-unknown-linux-musl",
+        "armv7-unknown-linux-gnueabihf",
+        "powerpc64le-unknown-linux-gnu",
+        "s390x-unknown-linux-gnu",
+        "riscv64gc-unknown-linux-gnu",
+        "x86_64-apple-darwin",
+        "aarch64-apple-darwin",
+        "x86_64-pc-windows-msvc",
+        "aarch64-pc-windows-msvc",
+        "i686-pc-windows-msvc",
+    } <= set(items["enum"])

@@ -2,6 +2,8 @@ use anyhow::{anyhow, bail, Context, Result};
 use serde::Deserialize;
 use std::path::Path;
 
+use crate::target::BuildTarget;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Mode {
     Proxy,
@@ -103,6 +105,7 @@ struct RawPlatform {
     name: Option<String>,
     location: Option<String>,
     alias: Option<String>,
+    targets: Option<Vec<String>>,
     add_to_path: Option<bool>,
     admin: Option<AdminSetting>,
 }
@@ -162,6 +165,7 @@ pub struct PlatformConfig {
     pub name: Option<String>,
     pub location: String,
     pub alias: Option<String>,
+    pub targets: Vec<&'static BuildTarget>,
     pub add_to_path: bool,
     pub admin: AdminMode,
 }
@@ -257,6 +261,22 @@ fn parse_config_for(content: &str, system: &str) -> Result<Config> {
     if add_to_path && alias.is_none() {
         bail!("Missing required Ivaldi setting: platform.alias");
     }
+    let targets = match raw_platform.targets {
+        Some(values) if !values.is_empty() => {
+            let mut targets = Vec::new();
+            for value in values {
+                let target = BuildTarget::parse(system, &value)?;
+                if !targets
+                    .iter()
+                    .any(|existing: &&BuildTarget| existing.triple == target.triple)
+                {
+                    targets.push(target);
+                }
+            }
+            targets
+        }
+        _ => BuildTarget::for_os(system),
+    };
     let admin = match raw_platform.admin.unwrap_or(AdminSetting::Bool(false)) {
         AdminSetting::Bool(true) => AdminMode::True,
         AdminSetting::Bool(false) => AdminMode::False,
@@ -291,6 +311,7 @@ fn parse_config_for(content: &str, system: &str) -> Result<Config> {
             name: raw_platform.name,
             location,
             alias,
+            targets,
             add_to_path,
             admin,
         },
@@ -419,6 +440,44 @@ mod tests {
         assert!(parse_config_for(&linux, "Linux").is_ok());
         assert!(parse_config_for(&windows, "Darwin").is_err());
         assert!(parse_config_for(&linux, "Plan9").is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn parses_platform_targets_and_defaults_to_all_supported(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let base = "[app]\nentrypoint = \"pkg:main\"\n[python]\nversion = \"3.14.5\"\n";
+        let default =
+            format!("{base}[linux]\nlocation = \"app\"\nalias = \"app\"\nadd_to_path = false\n");
+        let parsed = parse_config_for(&default, "Linux")?;
+        let expected: Vec<&str> = BuildTarget::for_os("linux")
+            .into_iter()
+            .map(|target| target.triple)
+            .collect();
+        assert_eq!(
+            parsed
+                .platform
+                .targets
+                .iter()
+                .map(|target| target.triple)
+                .collect::<Vec<_>>(),
+            expected
+        );
+
+        let explicit = format!(
+            "{base}[linux]\nlocation = \"app\"\nalias = \"app\"\nadd_to_path = false\ntargets = [\"aarch64-unknown-linux-gnu\"]\n"
+        );
+        let parsed = parse_config_for(&explicit, "Linux")?;
+        assert_eq!(parsed.platform.targets.len(), 1);
+        assert_eq!(
+            parsed.platform.targets[0].triple,
+            "aarch64-unknown-linux-gnu"
+        );
+
+        let invalid = format!(
+            "{base}[linux]\nlocation = \"app\"\nalias = \"app\"\nadd_to_path = false\ntargets = [\"x86_64-apple-darwin\"]\n"
+        );
+        assert!(parse_config_for(&invalid, "Linux").is_err());
         Ok(())
     }
 }

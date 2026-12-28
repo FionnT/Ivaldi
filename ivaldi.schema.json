@@ -242,6 +242,29 @@
             }
           ],
           "default": false
+        },
+        "targets": {
+          "type": "array",
+          "default": [],
+          "items": {
+            "type": "string",
+            "enum": [
+              "x86_64-unknown-linux-gnu",
+              "aarch64-unknown-linux-gnu",
+              "x86_64-unknown-linux-musl",
+              "aarch64-unknown-linux-musl",
+              "armv7-unknown-linux-gnueabihf",
+              "powerpc64le-unknown-linux-gnu",
+              "s390x-unknown-linux-gnu",
+              "riscv64gc-unknown-linux-gnu",
+              "x86_64-apple-darwin",
+              "aarch64-apple-darwin",
+              "x86_64-pc-windows-msvc",
+              "aarch64-pc-windows-msvc",
+              "i686-pc-windows-msvc"
+            ]
+          },
+          "description": "Rust target triples to build launchers for. Names must belong to the OS section they appear in (for example, [linux] accepts only Linux triples, [darwin] only macOS triples, and [windows] only Windows triples); invalid or cross-OS names are rejected at parse time. When omitted or set to an empty list, all supported targets for that OS are built. Duplicates are deduplicated."
         }
       },
       "anyOf": [

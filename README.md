@@ -12,9 +12,9 @@ From the wrapped project:
 ivaldi build
 ```
 
-The command builds the project wheel in an isolated environment, places the wheel and `ivaldi.toml` in the embedded payload, optionally collects dependency wheels, and assembles the native Rust launcher host with that payload. The generated launcher is written to the project's `dist/` directory using the current platform's `alias`. The launcher embeds a cached, checksum-verified payload.
+The command builds the project wheel in an isolated environment, places the wheel and `ivaldi.toml` in the embedded payload, optionally collects dependency wheels, and assembles the native Rust launcher host with that payload. Launchers are written per target to the project's `dist/<target-triple>/<alias>-<target-triple>` (or `<alias>-<target-triple>.exe` on Windows). By default, all targets supported for the current OS are built; configure `[os].targets` to select a subset. The launcher embeds a cached, checksum-verified payload.
 
-The native launcher host is built from `crates/ivaldi-launcher` with `cargo build --release` during development, or bundled as a prebuilt binary in packaged Ivaldi wheels. `IVALDI_LAUNCHER_HOST` can point at a specific host binary.
+The native launcher host is built from `crates/ivaldi-launcher` with `cargo build --release` during development, or bundled as a prebuilt binary in packaged Ivaldi wheels. For foreign targets, Ivaldi uses `_bin/<target-triple>/ivaldi-launcher` if present or extracts a checksum-verified launcher host from the published Ivaldi wheel for that target (cached under the user cache directory; override with `IVALDI_LAUNCHER_HOST_CACHE`). `IVALDI_LAUNCHER_HOST` can point at a specific host binary and applies only to the host target. Pure-Python project wheels can be built for foreign targets; a platform-specific project wheel with foreign targets fails with an error telling you to remove them or build on each target host. With `app.build.include_wheels = true`, dependency wheels are resolved for the target platform, so packages without published target wheels must be supplied as wheels or built on that target.
 
 The implementation is split into a Rust workspace under `crates/`:
 

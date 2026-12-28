@@ -8,6 +8,7 @@ use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 
 use crate::config::Security;
+use crate::target::BuildTarget;
 
 pub const SECURITY_MANIFEST: &str = ".ivaldi-security.json";
 pub const DIST_MANIFEST: &str = ".ivaldi-dist-manifest.json";
@@ -338,37 +339,6 @@ pub struct PythonDownload {
     pub url: String,
 }
 
-#[cfg(target_os = "macos")]
-fn uv_os_name() -> &'static str {
-    "macos"
-}
-
-#[cfg(target_os = "windows")]
-fn uv_os_name() -> &'static str {
-    "windows"
-}
-
-#[cfg(not(any(target_os = "macos", target_os = "windows")))]
-fn uv_os_name() -> &'static str {
-    "linux"
-}
-
-fn uv_arch_name_for(arch: &str) -> String {
-    match arch {
-        "aarch64" => "aarch64",
-        "x86_64" => "x86_64",
-        "x86" => "x86",
-        "arm" => "armv7",
-        "powerpc64" => "powerpc64le",
-        other => other,
-    }
-    .to_string()
-}
-
-fn uv_arch_name() -> String {
-    uv_arch_name_for(std::env::consts::ARCH)
-}
-
 fn uv_libc_matches_for(entry: &str, os: &str, arch: &str, musl: bool) -> bool {
     if os == "linux" {
         if musl {
@@ -381,15 +351,6 @@ fn uv_libc_matches_for(entry: &str, os: &str, arch: &str, musl: bool) -> bool {
     } else {
         entry == "none"
     }
-}
-
-fn uv_libc_matches(entry: &str) -> bool {
-    uv_libc_matches_for(
-        entry,
-        uv_os_name(),
-        std::env::consts::ARCH,
-        crate::install::is_musl(),
-    )
 }
 
 fn uv_libc_description_for(os: &str, arch: &str, musl: bool) -> &'static str {
@@ -406,12 +367,12 @@ fn uv_libc_description_for(os: &str, arch: &str, musl: bool) -> &'static str {
     }
 }
 
-fn uv_libc_description() -> &'static str {
-    uv_libc_description_for(
-        uv_os_name(),
-        std::env::consts::ARCH,
-        crate::install::is_musl(),
-    )
+fn uv_libc_matches_target(entry: &str, target: &BuildTarget) -> bool {
+    uv_libc_matches_for(entry, target.uv_os_name(), target.arch, target.is_musl())
+}
+
+fn uv_libc_description_target(target: &BuildTarget) -> &'static str {
+    uv_libc_description_for(target.uv_os_name(), target.arch, target.is_musl())
 }
 
 fn version_rank(entry: &serde_json::Value, version: &str) -> u64 {
@@ -482,6 +443,14 @@ fn select_python_download(
 }
 
 pub fn resolve_python_download(uv: &Path, version: &str) -> Result<PythonDownload> {
+    resolve_python_download_for(uv, version, BuildTarget::current()?)
+}
+
+pub fn resolve_python_download_for(
+    uv: &Path,
+    version: &str,
+    target: &BuildTarget,
+) -> Result<PythonDownload> {
     let output = Command::new(uv)
         .args([
             "python",
@@ -504,12 +473,15 @@ pub fn resolve_python_download(uv: &Path, version: &str) -> Result<PythonDownloa
     let entries: Vec<serde_json::Value> =
         serde_json::from_slice(&output.stdout).context("could not parse uv python list output")?;
     let requested = version.trim().trim_start_matches('v');
-    let os = uv_os_name();
-    let arch = uv_arch_name();
-    select_python_download(&entries, requested, os, &arch, &uv_libc_matches).ok_or_else(|| {
+    let os = target.uv_os_name();
+    let arch = target.uv_arch_name();
+    select_python_download(&entries, requested, os, arch, &|entry| {
+        uv_libc_matches_target(entry, target)
+    })
+    .ok_or_else(|| {
         anyhow!(
             "could not resolve a pinned Python download for {requested} on {os}/{arch}/{}",
-            uv_libc_description()
+            uv_libc_description_target(target)
         )
     })
 }
@@ -1384,12 +1356,6 @@ mod tests {
         assert_eq!(selected.key, "latest");
         assert!(select_python_download(&entries, "3.15", "linux", "aarch64", &gnu).is_none());
         assert!(select_python_download(&entries, "3.14", "macos", "aarch64", &gnu).is_none());
-        assert_eq!(uv_arch_name_for("aarch64"), "aarch64");
-        assert_eq!(uv_arch_name_for("x86_64"), "x86_64");
-        assert_eq!(uv_arch_name_for("x86"), "x86");
-        assert_eq!(uv_arch_name_for("arm"), "armv7");
-        assert_eq!(uv_arch_name_for("powerpc64"), "powerpc64le");
-        assert_eq!(uv_arch_name_for("riscv64"), "riscv64");
         assert!(uv_libc_matches_for("none", "macos", "aarch64", false));
         assert!(uv_libc_matches_for("musl", "linux", "aarch64", true));
         assert!(uv_libc_matches_for("gnueabihf", "linux", "arm", false));
@@ -1399,8 +1365,9 @@ mod tests {
         assert_eq!(uv_libc_description_for("linux", "arm", false), "gnueabihf");
         assert_eq!(uv_libc_description_for("linux", "aarch64", false), "gnu");
         assert_eq!(uv_libc_description_for("macos", "aarch64", false), "none");
+        let host = BuildTarget::current()?;
         assert!(matches!(
-            uv_libc_description(),
+            uv_libc_description_target(host),
             "none" | "gnu" | "musl" | "gnueabihf"
         ));
         Ok(())
@@ -1420,6 +1387,39 @@ mod tests {
         fs::set_permissions(&uv, fs::Permissions::from_mode(0o755))?;
         crate::settle_script();
         assert!(resolve_python_download(&uv, "3.14").is_err());
+        fs::remove_dir_all(root).ok();
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn resolve_python_download_for_selects_target_architecture_and_libc(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        use std::os::unix::fs::PermissionsExt;
+        let root = temp_root("resolve-target")?;
+        let uv = root.join("uv");
+        fs::write(
+            &uv,
+            "#!/bin/sh\ncat <<'JSON'\n[{\"version\":\"3.14.5\",\"os\":\"linux\",\"arch\":\"aarch64\",\"libc\":\"gnu\",\"implementation\":\"cpython\",\"variant\":\"default\",\"key\":\"gnu-key\",\"url\":\"https://example.test/gnu.tar.gz\"},{\"version\":\"3.14.5\",\"os\":\"linux\",\"arch\":\"aarch64\",\"libc\":\"musl\",\"implementation\":\"cpython\",\"variant\":\"default\",\"key\":\"musl-key\",\"url\":\"https://example.test/musl.tar.gz\"},{\"version\":\"3.14.5\",\"os\":\"macos\",\"arch\":\"aarch64\",\"libc\":\"none\",\"implementation\":\"cpython\",\"variant\":\"default\",\"key\":\"mac-key\",\"url\":\"https://example.test/mac.tar.gz\"}]\nJSON\n",
+        )?;
+        fs::set_permissions(&uv, fs::Permissions::from_mode(0o755))?;
+        crate::settle_script();
+
+        let gnu = BuildTarget::parse("linux", "aarch64-unknown-linux-gnu")?;
+        let selected = resolve_python_download_for(&uv, "3.14", gnu)?;
+        assert_eq!(selected.key, "gnu-key");
+        assert_eq!(selected.url, "https://example.test/gnu.tar.gz");
+
+        let musl = BuildTarget::parse("linux", "aarch64-unknown-linux-musl")?;
+        let selected = resolve_python_download_for(&uv, "3.14", musl)?;
+        assert_eq!(selected.key, "musl-key");
+
+        let mac = BuildTarget::parse("darwin", "aarch64-apple-darwin")?;
+        let selected = resolve_python_download_for(&uv, "3.14", mac)?;
+        assert_eq!(selected.key, "mac-key");
+
+        let windows = BuildTarget::parse("windows", "x86_64-pc-windows-msvc")?;
+        assert!(resolve_python_download_for(&uv, "3.14", windows).is_err());
         fs::remove_dir_all(root).ok();
         Ok(())
     }

@@ -1,0 +1,38 @@
+# Custom images are built by build/build.py from the base images in
+# targets.toml. The toolchain entry tells cross which Rust toolchain is native
+# to the image rather than assuming cross's default x86_64 image toolchain.
+
+[target.x86_64-unknown-linux-gnu]
+image.name = "ivaldi-cross:linux-glibc-x86_64"
+image.toolchain = ["x86_64-unknown-linux-gnu"]
+
+[target.aarch64-unknown-linux-gnu]
+image.name = "ivaldi-cross:linux-glibc-aarch64"
+image.toolchain = ["aarch64-unknown-linux-gnu"]
+
+[target.armv7-unknown-linux-gnueabihf]
+image.name = "ivaldi-cross:linux-glibc-armv7l"
+image.toolchain = ["linux/armv7=armv7-unknown-linux-gnueabihf"]
+
+[target.powerpc64le-unknown-linux-gnu]
+image.name = "ivaldi-cross:linux-glibc-ppc64le"
+image.toolchain = ["linux/ppc64le=powerpc64le-unknown-linux-gnu"]
+
+[target.s390x-unknown-linux-gnu]
+image.name = "ivaldi-cross:linux-glibc-s390x"
+image.toolchain = ["linux/s390x=s390x-unknown-linux-gnu"]
+
+[target.riscv64gc-unknown-linux-gnu]
+image.name = "ivaldi-cross:linux-glibc-riscv64"
+image.toolchain = ["linux/riscv64=riscv64gc-unknown-linux-gnu"]
+
+[target.x86_64-unknown-linux-musl]
+image.name = "ivaldi-cross:linux-musl-x86_64"
+image.toolchain = ["x86_64-unknown-linux-musl"]
+
+[target.aarch64-unknown-linux-musl]
+image.name = "ivaldi-cross:linux-musl-aarch64"
+image.toolchain = ["aarch64-unknown-linux-musl"]
+
+[build.env]
+passthrough = ["RUST_BACKTRACE"]

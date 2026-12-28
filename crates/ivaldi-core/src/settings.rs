@@ -1,6 +1,8 @@
 use anyhow::{bail, Result};
 use std::path::Path;
 
+use crate::target::BuildTarget;
+
 pub fn format_toml_value(value: &serde_json::Value) -> Result<String> {
     Ok(match value {
         serde_json::Value::String(value) => serde_json::to_string(value)?,
@@ -283,6 +285,7 @@ pub struct PlatformSettings {
     pub location: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub alias: Option<String>,
+    pub targets: Vec<String>,
     pub add_to_path: bool,
     pub admin: serde_json::Value,
 }
@@ -388,7 +391,14 @@ pub fn parse_settings_json(config_path: &Path, system: &str) -> Result<String> {
         .unwrap_or(&empty);
     check_keys(
         platform,
-        &["name", "location", "alias", "add_to_path", "admin"],
+        &[
+            "name",
+            "location",
+            "alias",
+            "targets",
+            "add_to_path",
+            "admin",
+        ],
         "platform",
     )?;
 
@@ -455,6 +465,27 @@ pub fn parse_settings_json(config_path: &Path, system: &str) -> Result<String> {
         version: optional_string(python, "version")?,
         install_args: string_array(python, "install_args", python_install_default)?,
     };
+    let default_targets: Vec<String> = BuildTarget::for_os(system)
+        .into_iter()
+        .map(|target| target.triple.to_string())
+        .collect();
+    let requested_targets = string_array(platform, "targets", default_targets.clone())?;
+    let requested_targets = if requested_targets.is_empty() {
+        default_targets
+    } else {
+        requested_targets
+    };
+    let mut targets = Vec::new();
+    for target_name in requested_targets {
+        let target = BuildTarget::parse(system, &target_name)?;
+        if !targets
+            .iter()
+            .any(|existing: &String| existing == target.triple)
+        {
+            targets.push(target.triple.to_string());
+        }
+    }
+
     let add_to_path = bool_value(platform, "add_to_path", true)?;
     let admin = match platform.get("admin") {
         None => json!(false),
@@ -495,6 +526,7 @@ pub fn parse_settings_json(config_path: &Path, system: &str) -> Result<String> {
             name: optional_string(platform, "name")?,
             location: optional_string(platform, "location")?,
             alias: optional_string(platform, "alias")?,
+            targets,
             add_to_path,
             admin,
         },
@@ -669,6 +701,36 @@ mod parsing_tests {
         assert_eq!(value["launcher"]["company_name"], "Example");
         assert_eq!(value["platform"]["admin"], "install");
         assert_eq!(value["python"]["version"], "3.14.5");
+        let default_targets: Vec<&str> = BuildTarget::for_os("darwin")
+            .into_iter()
+            .map(|target| target.triple)
+            .collect();
+        assert_eq!(
+            value["platform"]["targets"],
+            serde_json::json!(default_targets)
+        );
+
+        let explicit_path = dir.join("explicit.toml");
+        let explicit = config("").replace(
+            "[darwin]\n",
+            "[darwin]\ntargets = [\"aarch64-apple-darwin\", \"aarch64-apple-darwin\"]\n",
+        );
+        std::fs::write(&explicit_path, explicit)?;
+        let explicit_value: Value =
+            serde_json::from_str(&parse_settings_json(&explicit_path, "darwin")?)?;
+        assert_eq!(
+            explicit_value["platform"]["targets"],
+            serde_json::json!(["aarch64-apple-darwin"])
+        );
+        let empty_path = dir.join("empty.toml");
+        let empty = config("").replace("[darwin]\n", "[darwin]\ntargets = []\n");
+        std::fs::write(&empty_path, empty)?;
+        let empty_value: Value =
+            serde_json::from_str(&parse_settings_json(&empty_path, "darwin")?)?;
+        assert_eq!(
+            empty_value["platform"]["targets"],
+            serde_json::json!(default_targets)
+        );
 
         let destination = dir.join("generated.toml");
         write_ivaldi_config_json(
@@ -718,6 +780,15 @@ mod parsing_tests {
                 "mode = \"executor\"",
                 "mode = \"executor\"\nsecurity = true",
             ),
+            config("").replace(
+                "[darwin]\n",
+                "[darwin]\ntargets = [\"aarch64-unknown-linux-gnu\"]\n",
+            ),
+            config("").replace(
+                "[darwin]\n",
+                "[darwin]\ntargets = \"aarch64-apple-darwin\"\n",
+            ),
+            config("").replace("[darwin]\n", "[darwin]\ntargets = [\"not-a-target\"]\n"),
         ] {
             std::fs::write(&path, content)?;
             assert!(parse_settings_json(&path, "darwin").is_err());
