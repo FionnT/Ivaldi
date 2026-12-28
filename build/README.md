@@ -3,9 +3,10 @@
 This directory contains the local implementation of the Ivaldi wheel policy in
 `../targets.toml`. Each target produces one CPython-version-independent
 `py3-none-<platform>` wheel containing the native launcher/CLI binary and the
-pure-Python package shim. Linux wheels are built inside matching
-manylinux/musllinux userspace containers; macOS/Windows wheels are built on
-their host platforms.
+pure-Python package shim. The shim invokes the bundled binary through the
+hidden `__api` (JSON API) and `__application` CLI commands. Linux wheels are
+built inside matching manylinux/musllinux userspace containers; macOS/Windows
+wheels are built on their host platforms.
 
 This pipeline builds the Ivaldi package wheel itself; `targets.toml` controls
 which Ivaldi wheel targets are produced. It is separate from `ivaldi build`,
@@ -96,8 +97,9 @@ launchers do not depend on an auditwheel-bundled library path after being
 copied into a project's `dist/` directory.
 
 The wheel itself has no CPython ABI dependency. Free-threaded wrapped
-applications still work because the launcher loads the managed free-threaded
-`libpython` at runtime.
+applications still work because the managed Python runtime is installed
+independently of the Ivaldi wheel: the launcher either spawns that interpreter
+in proxy mode or loads its `libpython` in executor mode.
 
 Targets that cannot provide Ivaldi's runtime or publishable wheel tags are
 recorded under `[[excluded]]` in `targets.toml` with their concrete blockers.
@@ -110,8 +112,8 @@ matrix used by the release workflow.
 For each target the pipeline builds the launcher once, then packages it from
 the same staging tree and Cargo target directory. The host Cargo registry is
 mounted into the container. Native builds use the same staging and shared
-target directory approach. `build/cache/` survives normal builds; use
-`--clean` to remove generated work and wheels (the uv cache is kept).
+target directory approach. Use `--clean` to remove generated work, native
+target, and wheel directories.
 
 ## Outputs
 
