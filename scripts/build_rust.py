@@ -3,26 +3,22 @@
 
 from __future__ import annotations
 
-import platform
 import shutil
-import subprocess
 import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "build"))
+
+from host_build import build_host_launcher  # ty: ignore[import-not-found]
+from manifest import Manifest, host_target  # ty: ignore[import-not-found]
 
 
 def build() -> None:
-    subprocess.run(
-        ["cargo", "build", "--release", "--package", "ivaldi-launcher"],
-        cwd=ROOT,
-        check=True,
-    )
-
-    target = ROOT / "target" / "release"
-    host_name = "ivaldi-launcher.exe" if platform.system() == "Windows" else "ivaldi-launcher"
-    host_source = target / host_name
-    host_destination = ROOT / "ivaldi" / "_bin" / host_name
+    manifest = Manifest.load(ROOT / "targets.toml")
+    target = host_target(manifest)
+    host_source = build_host_launcher(ROOT)
+    host_destination = ROOT / "ivaldi" / "_bin" / target.launcher_host_name
     host_destination.parent.mkdir(parents=True, exist_ok=True)
     shutil.copy2(host_source, host_destination)
     for stale in (ROOT / "ivaldi").glob("_ivaldi.*"):

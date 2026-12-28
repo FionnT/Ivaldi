@@ -49,6 +49,11 @@ def test_main_supports_long_help(capsys):
     assert "Usage: ivaldi" in capsys.readouterr().out
 
 
+def test_main_supports_version(capsys):
+    assert ivaldi.main(["--version"]) == 0
+    assert capsys.readouterr().out.strip() == ivaldi.version()
+
+
 def test_main_build_reports_missing_configuration(temp_path, monkeypatch):
     monkeypatch.chdir(temp_path)
     with pytest.raises(RuntimeError, match=r"Could not find ivaldi\.toml"):

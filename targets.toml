@@ -1,24 +1,19 @@
 # Wheel publication policy for Ivaldi.
 #
-# A "required" target must have its wheel built, published, and verified for
-# each release. "candidate" targets are intended to become required once their
-# toolchain and verification path work. "excluded" entries record platforms
-# that cannot provide Ivaldi's execution model; they are not merely missing CI
+# Each [[targets]] entry is a required platform wheel target: its
+# CPython-version-independent `py3-none-<platform>` wheel is built, published,
+# and verified for each release. [[excluded]] entries record platforms that
+# cannot provide Ivaldi's execution model; they are not merely missing CI
 # runners.
 #
-# Each target produces one CPython-version-independent `py3-none-<platform>`
-# wheel containing the native launcher/CLI binary and pure-Python package shim.
-# Verification always includes pip resolution against the target's wheel tags
-# and inspection of the native binary. "native" additionally runs installation
-# and launcher tests on that platform. "emulated" runs those tests in a target
-# userspace under QEMU; platform-specific integration tests still require native
-# coverage.
-
-schema_version = 1
+# Each target produces one wheel containing the native launcher/CLI binary and
+# pure-Python package shim. Verification always includes pip resolution against
+# the target's wheel tags and inspection of the native binary. Cross targets
+# run installation and launcher tests in a target userspace under QEMU; native
+# targets run them on that platform.
 
 [[targets]]
 id = "linux-glibc-x86_64"
-status = "required"
 os = "linux"
 architecture = "x86_64"
 environment = "glibc"
@@ -26,11 +21,10 @@ rust_target = "x86_64-unknown-linux-gnu"
 wheel_platform = "manylinux_2_28_x86_64"
 container_image = "quay.io/pypa/manylinux_2_28_x86_64"
 build = "cross"
-test = "emulated"
 
+# Covers Fedora Workstation on ARM64 as well as other glibc distributions.
 [[targets]]
 id = "linux-glibc-aarch64"
-status = "required"
 os = "linux"
 architecture = "aarch64"
 environment = "glibc"
@@ -38,12 +32,9 @@ rust_target = "aarch64-unknown-linux-gnu"
 wheel_platform = "manylinux_2_28_aarch64"
 container_image = "quay.io/pypa/manylinux_2_28_aarch64"
 build = "cross"
-test = "emulated"
-notes = "Covers Fedora Workstation on ARM64 as well as other glibc distributions."
 
 [[targets]]
 id = "linux-musl-x86_64"
-status = "required"
 os = "linux"
 architecture = "x86_64"
 environment = "musl"
@@ -51,11 +42,9 @@ rust_target = "x86_64-unknown-linux-musl"
 wheel_platform = "musllinux_1_2_x86_64"
 container_image = "quay.io/pypa/musllinux_1_2_x86_64"
 build = "cross"
-test = "emulated"
 
 [[targets]]
 id = "linux-musl-aarch64"
-status = "required"
 os = "linux"
 architecture = "aarch64"
 environment = "musl"
@@ -63,58 +52,48 @@ rust_target = "aarch64-unknown-linux-musl"
 wheel_platform = "musllinux_1_2_aarch64"
 container_image = "quay.io/pypa/musllinux_1_2_aarch64"
 build = "cross"
-test = "emulated"
 
 [[targets]]
 id = "macos-x86_64"
-status = "required"
 os = "macos"
 architecture = "x86_64"
 environment = "macos"
 rust_target = "x86_64-apple-darwin"
 wheel_platform = "macosx_10_12_x86_64"
 build = "native"
-test = "native"
 
 [[targets]]
 id = "macos-aarch64"
-status = "required"
 os = "macos"
 architecture = "aarch64"
 environment = "macos"
 rust_target = "aarch64-apple-darwin"
 wheel_platform = "macosx_11_0_arm64"
 build = "native"
-test = "native"
 
 [[targets]]
 id = "windows-x86_64"
-status = "required"
 os = "windows"
 architecture = "x86_64"
 environment = "windows"
 rust_target = "x86_64-pc-windows-msvc"
 wheel_platform = "win_amd64"
 build = "native"
-test = "native"
 
 [[targets]]
 id = "windows-aarch64"
-status = "required"
 os = "windows"
 architecture = "aarch64"
 environment = "windows"
 rust_target = "aarch64-pc-windows-msvc"
 wheel_platform = "win_arm64"
 build = "native"
-test = "native"
 
 # Additional architectures. These are attempted rather than assumed
 # unsupported; a target leaves this section only after a requirement has been
 # shown to fail or its wheel and runtime checks pass.
 [[targets]]
 id = "linux-glibc-armv7l"
-status = "required"
 os = "linux"
 architecture = "armv7l"
 environment = "glibc"
@@ -122,11 +101,9 @@ rust_target = "armv7-unknown-linux-gnueabihf"
 wheel_platform = "manylinux_2_31_armv7l"
 container_image = "quay.io/pypa/manylinux_2_31_armv7l"
 build = "cross"
-test = "emulated"
 
 [[targets]]
 id = "linux-glibc-ppc64le"
-status = "required"
 os = "linux"
 architecture = "ppc64le"
 environment = "glibc"
@@ -134,11 +111,9 @@ rust_target = "powerpc64le-unknown-linux-gnu"
 wheel_platform = "manylinux_2_28_ppc64le"
 container_image = "quay.io/pypa/manylinux_2_28_ppc64le"
 build = "cross"
-test = "emulated"
 
 [[targets]]
 id = "linux-glibc-s390x"
-status = "required"
 os = "linux"
 architecture = "s390x"
 environment = "glibc"
@@ -146,11 +121,10 @@ rust_target = "s390x-unknown-linux-gnu"
 wheel_platform = "manylinux_2_28_s390x"
 container_image = "quay.io/pypa/manylinux_2_28_s390x"
 build = "cross"
-test = "emulated"
 
+# Uses the official manylinux_2_39 riscv64 image, which PyPA currently marks alpha.
 [[targets]]
 id = "linux-glibc-riscv64"
-status = "required"
 os = "linux"
 architecture = "riscv64"
 environment = "glibc"
@@ -158,20 +132,16 @@ rust_target = "riscv64gc-unknown-linux-gnu"
 wheel_platform = "manylinux_2_39_riscv64"
 container_image = "quay.io/pypa/manylinux_2_39_riscv64"
 build = "cross"
-test = "emulated"
-notes = "Uses the official manylinux_2_39 riscv64 image, which PyPA currently marks alpha."
 
+# Built on a Windows x64 host with the i686 MSVC target and 32-bit Python; tested under WOW64.
 [[targets]]
 id = "windows-x86"
-status = "required"
 os = "windows"
 architecture = "x86"
 environment = "windows"
 rust_target = "i686-pc-windows-msvc"
 wheel_platform = "win32"
 build = "native"
-test = "native"
-notes = "Built on a Windows x64 host with the i686 MSVC target and 32-bit Python; tested under WOW64."
 
 # Platform classes where a Rust target exists but Ivaldi's core operation cannot
 # be provided. CPU architectures are not listed here merely because runners or
@@ -209,7 +179,7 @@ reason = "There are no uv or python-build-standalone loongarch64 runtimes, PyPI 
 [[excluded]]
 id = "linux-i686"
 rust_targets = ["i686-unknown-linux-gnu", "i686-unknown-linux-musl"]
-reason = "uv and python-build-standalone do not provide free-threaded CPython 3.14/3.15 for i686."
+reason = "uv and python-build-standalone do not provide free-threaded CPython 3.14/3.15 runtimes for i686, so Ivaldi cannot support free-threaded wrapped applications there."
 
 [[excluded]]
 id = "linux-ppc64"

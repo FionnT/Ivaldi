@@ -101,6 +101,9 @@ def main(args: list[str] | None = None) -> int:
         return _run_command(["run", *command_args])
     if command_args:
         raise SystemExit(f"{command} does not accept arguments\n{USAGE}")
+    if command == "--version":
+        print(version())
+        return 0
     if command == "build":
         _run_command(["build"], raise_on_nonzero=True)
         return 0

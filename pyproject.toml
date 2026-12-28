@@ -17,7 +17,8 @@ install = "ivaldi:install"
 
 [build-system]
 requires = ["poetry-core>=2.0.0"]
-build-backend = "poetry.core.masonry.api"
+build-backend = "ivaldi_build_backend"
+backend-path = ["build"]
 
 [tool.poetry]
 packages = [{ include = "ivaldi", from = "." }]
@@ -25,10 +26,28 @@ include = [
   { path = "ivaldi/_bin/*", format = [
     "wheel",
   ] },
+  { path = "build/ivaldi_build_backend.py", format = [
+    "sdist",
+  ] },
+  { path = "build/host_build.py", format = [
+    "sdist",
+  ] },
+  { path = "build/manifest.py", format = [
+    "sdist",
+  ] },
+  { path = "build/wheel_builder.py", format = [
+    "sdist",
+  ] },
+  { path = "targets.toml", format = [
+    "sdist",
+  ] },
+  { path = "rust-toolchain.toml", format = [
+    "sdist",
+  ] },
   { path = "crates/**/*", format = [
     "sdist",
   ] },
-  { path = "scripts/*", format = [
+  { path = "scripts/**/*", format = [
     "sdist",
   ] },
   { path = "Cargo.toml", format = [

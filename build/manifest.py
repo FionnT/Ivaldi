@@ -17,31 +17,25 @@ class Target:
     """A platform target from targets.toml."""
 
     id: str
-    status: str
     os: str
     architecture: str
     environment: str
     rust_target: str
     wheel_platform: str
     build: str
-    test: str
     container_image: str | None
-    notes: str | None
 
     @classmethod
     def from_dict(cls, raw: dict[str, Any]) -> Target:
         return cls(
             id=raw["id"],
-            status=raw["status"],
             os=raw["os"],
             architecture=raw["architecture"],
             environment=raw["environment"],
             rust_target=raw["rust_target"],
             wheel_platform=raw["wheel_platform"],
             build=raw["build"],
-            test=raw["test"],
             container_image=raw.get("container_image"),
-            notes=raw.get("notes"),
         )
 
     @property
@@ -107,8 +101,6 @@ class Manifest:
 
     def _validate(self) -> None:
         for target in self.targets.values():
-            if target.status not in {"required", "candidate"}:
-                raise ValueError(f"invalid status for target {target.id}: {target.status}")
             if target.os == "linux":
                 _ = target.docker_platform
                 if target.environment in {"glibc", "musl"}:
@@ -121,24 +113,13 @@ class Manifest:
             known = ", ".join(sorted(self.targets))
             raise ValueError(f"unknown target {target_id}; known targets: {known}") from error
 
-    def targets_for(
-        self,
-        target_ids: list[str] | None = None,
-        include_candidates: bool = False,
-    ) -> list[Target]:
-        wanted_statuses = {"required"} | ({"candidate"} if include_candidates else set())
+    def targets_for(self, target_ids: list[str] | None = None) -> list[Target]:
         if target_ids:
-            targets = [self.target(target_id) for target_id in target_ids]
-        else:
-            targets = list(self.targets.values())
-        return [target for target in targets if target.status in wanted_statuses]
+            return [self.target(target_id) for target_id in target_ids]
+        return list(self.targets.values())
 
-    def specs_for(
-        self,
-        target_ids: list[str] | None = None,
-        include_candidates: bool = False,
-    ) -> Iterator[BuildSpec]:
-        for target in self.targets_for(target_ids, include_candidates):
+    def specs_for(self, target_ids: list[str] | None = None) -> Iterator[BuildSpec]:
+        for target in self.targets_for(target_ids):
             yield BuildSpec(target=target)
 
 

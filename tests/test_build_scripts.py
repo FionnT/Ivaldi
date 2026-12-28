@@ -6,6 +6,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "build"))
 
+import host_build
+import ivaldi_build_backend
 from manifest import BuildSpec, Manifest
 from wheel_builder import build_wheel
 
@@ -114,3 +116,65 @@ def test_wheel_builder_creates_cpython_independent_wheel(temp_path):
         assert "Root-Is-Purelib: false" in wheel_metadata
         record = archive.read("ivaldi-1.2.3.dist-info/RECORD").decode()
         assert "ivaldi/_bin/ivaldi-launcher,sha256=" in record
+
+
+def test_host_wheel_platform_uses_truthful_host_tags(monkeypatch):
+    manifest = Manifest.load(ROOT / "targets.toml")
+
+    monkeypatch.setattr(host_build, "host_target", lambda manifest: manifest.target("linux-glibc-x86_64"))
+    assert host_build.host_wheel_platform(manifest) == "linux_x86_64"
+    monkeypatch.setattr(host_build, "host_target", lambda manifest: manifest.target("linux-glibc-aarch64"))
+    assert host_build.host_wheel_platform(manifest) == "linux_aarch64"
+
+    monkeypatch.setattr(host_build, "host_target", lambda manifest: manifest.target("linux-musl-aarch64"))
+    monkeypatch.setattr(host_build, "_musl_version", lambda: (1, 2))
+    assert host_build.host_wheel_platform(manifest) == "musllinux_1_2_aarch64"
+    monkeypatch.setattr(host_build, "_musl_version", lambda: None)
+    assert host_build.host_wheel_platform(manifest) == "musllinux_1_2_aarch64"
+
+    monkeypatch.setattr(host_build, "host_target", lambda manifest: manifest.target("macos-aarch64"))
+    assert host_build.host_wheel_platform(manifest) == "macosx_11_0_arm64"
+    monkeypatch.setattr(host_build, "host_target", lambda manifest: manifest.target("windows-x86_64"))
+    assert host_build.host_wheel_platform(manifest) == "win_amd64"
+
+
+def test_build_backend_builds_platform_wheel_with_binary(temp_path, monkeypatch):
+    package = temp_path / "package"
+    package.mkdir()
+    (package / "pyproject.toml").write_text(
+        "[project]\n"
+        'name = "ivaldi"\n'
+        'version = "1.2.3"\n'
+        'description = "Demo"\n'
+        'license = "MIT"\n'
+        'license-files = ["LICENSE"]\n'
+        'readme = "README.md"\n'
+        'requires-python = ">=3.11,<4.0"\n'
+        "[project.scripts]\n"
+        'ivaldi = "ivaldi:main"\n',
+        encoding="utf-8",
+    )
+    (package / "README.md").write_text("# Demo\n", encoding="utf-8")
+    (package / "LICENSE").write_text("MIT\n", encoding="utf-8")
+    (package / "targets.toml").write_text((ROOT / "targets.toml").read_text(encoding="utf-8"), encoding="utf-8")
+    source = package / "ivaldi"
+    source.mkdir()
+    (source / "__init__.py").write_text("", encoding="utf-8")
+    (source / "_ivaldi.py").write_text("", encoding="utf-8")
+    binary = temp_path / "ivaldi-launcher"
+    binary.write_bytes(b"binary")
+    output = temp_path / "dist"
+
+    monkeypatch.chdir(package)
+    monkeypatch.setattr(host_build, "host_target", lambda manifest: manifest.target("linux-glibc-x86_64"))
+    monkeypatch.setattr(ivaldi_build_backend, "build_host_launcher", lambda root: binary)
+
+    wheel_name = ivaldi_build_backend.build_wheel(str(output))
+
+    assert wheel_name == "ivaldi-1.2.3-py3-none-linux_x86_64.whl"
+    with zipfile.ZipFile(output / wheel_name) as archive:
+        names = set(archive.namelist())
+        assert "ivaldi/_bin/ivaldi-launcher" in names
+        wheel_metadata = archive.read("ivaldi-1.2.3.dist-info/WHEEL").decode()
+        assert "Tag: py3-none-linux_x86_64" in wheel_metadata
+        assert "py3-none-any" not in wheel_metadata

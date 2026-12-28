@@ -38,9 +38,8 @@ def runner_for(target: Target) -> tuple[str, bool]:
 
 def main() -> int:
     manifest = Manifest.load(ROOT / "targets.toml")
-    required = [target for target in manifest.targets.values() if target.status == "required"]
     entries = []
-    for target in required:
+    for target in manifest.targets.values():
         runner, qemu = runner_for(target)
         entries.append(
             {

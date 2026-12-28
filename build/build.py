@@ -5,7 +5,6 @@ from __future__ import annotations
 
 import argparse
 import os
-import re
 import shutil
 import subprocess
 import sys
@@ -15,6 +14,7 @@ BUILD_DIR = Path(__file__).resolve().parent
 ROOT = BUILD_DIR.parent
 sys.path.insert(0, str(BUILD_DIR))
 
+from host_build import build_environment
 from manifest import BuildSpec, Manifest, Target, host_rust_target
 from wheel_builder import build_wheel
 
@@ -27,50 +27,6 @@ def run(command: list[str], *, cwd: Path = ROOT, env: dict[str, str] | None = No
 def require_docker() -> None:
     if shutil.which("docker") is None:
         raise RuntimeError("docker was not found; start Docker and install it on PATH")
-
-
-def musl_linker_wrapper(stage: Path) -> Path:
-    """Create a linker wrapper that statically links libgcc for musl targets."""
-
-    wrapper = stage / "ivaldi-musl-linker.sh"
-    wrapper.write_text(
-        """#!/usr/bin/env bash
-set -euo pipefail
-args=()
-for arg in "$@"; do
-  if [ "$arg" = "-lgcc_s" ]; then
-    args+=(-Wl,-Bstatic -lgcc_eh -lgcc -Wl,-Bdynamic)
-  else
-    args+=("$arg")
-  fi
-done
-exec cc "${args[@]}"
-""",
-        encoding="utf-8",
-    )
-    wrapper.chmod(0o755)
-    return wrapper
-
-
-def build_environment(target: Target, stage: Path | None = None) -> dict[str, str]:
-    """Return target-specific environment required for consistent wheel builds."""
-
-    env: dict[str, str] = {}
-    if target.environment == "musl":
-        # Musl targets default to static libc, which cannot dlopen the managed
-        # CPython runtime used by the in-process executor launcher. Link libgcc
-        # statically so generated launchers do not rely on auditwheel's bundled
-        # library path when copied into a project's dist directory.
-        flags = "-C target-feature=-crt-static"
-        if stage is not None:
-            flags += f" -C linker={musl_linker_wrapper(stage)}"
-        env["RUSTFLAGS"] = flags
-    if target.os == "macos":
-        match = re.match(r"^macosx_(\d+)_(\d+)_", target.wheel_platform)
-        if match is None:
-            raise RuntimeError(f"target {target.id} has invalid macOS wheel platform {target.wheel_platform!r}")
-        env["MACOSX_DEPLOYMENT_TARGET"] = f"{match.group(1)}.{match.group(2)}"
-    return env
 
 
 def build_image(target: Target) -> str:
@@ -357,11 +313,6 @@ def verify(wheel: Path, spec: BuildSpec, smoke: bool) -> None:
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--target", action="append", help="target ID from targets.toml")
-    parser.add_argument(
-        "--candidates",
-        action="store_true",
-        help="also include candidate targets when no explicit target is selected",
-    )
     parser.add_argument("--list", action="store_true", help="list selected build specifications")
     parser.add_argument("--check", action="store_true", help="validate prerequisites and exit")
     parser.add_argument("--clean", action="store_true", help="remove local build outputs")
@@ -380,12 +331,11 @@ def main() -> int:
         print("Removed build/work, build/native-target, and build/dist")
         return 0
 
-    include_candidates = args.candidates or bool(args.target)
-    specs = list(manifest.specs_for(target_ids=args.target, include_candidates=include_candidates))
+    specs = list(manifest.specs_for(target_ids=args.target))
 
     if args.list:
         for spec in specs:
-            print(f"{spec.id}: {spec.expected_platform_tag} [{spec.target.build}/{spec.target.test}]")
+            print(f"{spec.id}: {spec.expected_platform_tag} [{spec.target.build}]")
         return 0
 
     if not specs:

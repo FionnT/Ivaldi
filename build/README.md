@@ -13,6 +13,12 @@ which Ivaldi wheel targets are produced. It is separate from `ivaldi build`,
 which wraps an application and uses `[os].targets` in the application's
 `ivaldi.toml` to select application build targets (see `../CONFIG.md`).
 
+Source installs (`pip install .`, `pip install <sdist>`, or `pip wheel .`) use
+the PEP 517 backend in `build/ivaldi_build_backend.py`, which compiles the host
+launcher and builds a platform-tagged wheel with the same wheel builder. On
+glibc Linux, source-built wheels use the truthful `linux_<arch>` tag rather
+than claiming manylinux compatibility.
+
 Required targets are built by the release workflow through
 `build/release_matrix.py`. Targets that cannot currently satisfy Ivaldi's
 runtime or PyPI requirements are documented under `[[excluded]]` in the

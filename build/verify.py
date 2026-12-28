@@ -92,6 +92,9 @@ def inspect_wheel(wheel: Path, spec: BuildSpec) -> None:
         extension_files = [name for name in names if name.startswith("ivaldi/_ivaldi.") and name != "ivaldi/_ivaldi.py"]
         if extension_files:
             raise RuntimeError(f"wheel unexpectedly contains CPython extension files: {extension_files}")
+        library_directories = sorted({name.split("/", 1)[0] for name in names if "/" in name and name.split("/", 1)[0].endswith(".libs")})
+        if library_directories:
+            raise RuntimeError(f"wheel unexpectedly bundles target runtime libraries: {library_directories}")
         launcher_suffix = ".exe" if spec.target.os == "windows" else ""
         launcher = require_member(archive, "ivaldi/_bin/ivaldi-launcher", launcher_suffix)
 
