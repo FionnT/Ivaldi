@@ -12,11 +12,15 @@ From the project root (with `ivaldi.toml` or `[tool.ivaldi]` in `pyproject.toml`
 ivaldi build
 ```
 
-The command builds the project wheel, embeds it and the configuration in a checksum-verified payload, and assembles the native launcher. Launchers are written to the project's `dist/` directory as `dist/<alias>-<target-triple>` (or `<alias>-<target-triple>.exe` on Windows); the host target's launcher is also copied to `dist/<alias>` (or `<alias>.exe`). By default, all targets supported for the current OS are built; configure `[darwin].targets`, `[linux].targets`, or `[windows].targets` to select a subset.
+The command builds the project wheel, embeds it and the configuration in a checksum-verified payload, and assembles the native launcher. Launchers are written to the project's `dist/` directory. 
 
-On first run, the launcher installs UV and the configured Python, creates a managed virtual environment in the platform data directory, installs the embedded wheel, and runs the configured entrypoint. Later runs forward arguments to that environment. Run the launcher with `--uninstall` to remove its installed runtime, copied command, and managed shell alias.
+By default, all targets supported for the current OS are built; configure `[darwin].targets`, `[linux].targets`, or `[windows].targets` to select a subset.
 
-Set `app.mode` to `proxy` (default) to spawn the managed Python interpreter, or `executor` to load the managed shared `libpython` into the launcher process and run the application in-process.
+On first run, the launcher installs UV and the configured Python, creates a managed virtual environment in the platform data directory, installs the embedded wheel, and runs the configured entrypoint. Later runs forward arguments to that entrypoint. 
+
+Run the launcher with `--uninstall` to remove its installed runtime, copied command, and managed shell alias.
+
+Set `app.mode` to `proxy` (default) to spawn the managed Python interpreter, or `executor` to load the managed shared `libpython` into the launcher process and run the application in-process - `executor` mode is useful to ensure a consistent a application identity, especially when using protected resources such as keychains.
 
 ## Architecture
 
