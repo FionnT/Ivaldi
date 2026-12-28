@@ -33,10 +33,7 @@ def runner_for(target: Target) -> tuple[str, bool]:
             return "windows-11-arm", False
         if target.architecture in {"x86_64", "x86"}:
             return "windows-latest", False
-    raise RuntimeError(
-        f"no GitHub-hosted runner mapping for {target.id} "
-        f"({target.os}/{target.architecture})"
-    )
+    raise RuntimeError(f"no GitHub-hosted runner mapping for {target.id} ({target.os}/{target.architecture})")
 
 
 def main() -> int:

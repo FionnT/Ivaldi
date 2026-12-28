@@ -39,7 +39,6 @@ jobs:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
-            ~/.cargo/bin/cross
             build/cache/uv
           key: ${{ runner.os }}-${{ matrix.target }}-wheels-${{ hashFiles('Cargo.lock') }}
           restore-keys: |
@@ -50,13 +49,6 @@ jobs:
         if: matrix.build == 'native'
         with:
           version: "0.14.0"
-      - name: Install cross
-        if: matrix.build == 'cross'
-        shell: bash
-        run: |
-          if ! command -v cross >/dev/null 2>&1; then
-            cargo install --git https://github.com/cross-rs/cross --rev c6efdb2f20a51d552338ba95cbc51de406a944aa --locked cross
-          fi
       - name: Set version from latest git tag
         shell: bash
         run: |

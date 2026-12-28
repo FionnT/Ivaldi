@@ -3,7 +3,7 @@ FROM ${BASE_IMAGE}
 
 # manylinux/musllinux images already contain uv. It provisions the build-time
 # Python interpreters and the maturin virtualenv. Rustup is installed here so
-# cross and maturin use the same toolchain and target environment.
+# the launcher and maturin builds use the same toolchain and target environment.
 ARG RUST_TARGET
 ARG PYTHON_VERSIONS="3.11 3.14t 3.15t"
 

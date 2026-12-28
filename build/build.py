@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""Local wheel pipeline driven by targets.toml and cross."""
+"""Local wheel pipeline driven by targets.toml."""
 
 from __future__ import annotations
 
 import argparse
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -37,31 +38,27 @@ def require_docker() -> None:
         raise RuntimeError("docker was not found; start Docker and install it on PATH")
 
 
-def require_cross() -> str:
-    cross = shutil.which("cross")
-    if cross is None:
-        raise RuntimeError(
-            "cross was not found; install the pinned revision documented in build/README.md"
-        )
-    return cross
+def build_environment(target: Target) -> dict[str, str]:
+    """Return target-specific environment required for consistent wheel builds."""
 
-
-def cross_environment(target: Target, base_env: dict[str, str] | None = None) -> dict[str, str]:
-    env = (base_env or os.environ).copy()
-    env["CROSS_CONFIG"] = str(BUILD_DIR / "Cross.toml")
-    env["CROSS_CONTAINER_ENGINE"] = "docker"
-    env["CROSS_BUILD_OPTS"] = f"--platform {target.docker_platform}"
-    env["CROSS_CONTAINER_OPTS"] = f"--platform {target.docker_platform}"
+    env: dict[str, str] = {}
+    if target.environment == "musl":
+        # Musl targets default to static libc, which cannot dlopen the managed
+        # CPython runtime used by the in-process executor launcher.
+        env["RUSTFLAGS"] = "-C target-feature=-crt-static"
+    if target.os == "macos":
+        match = re.match(r"^macosx_(\d+)_(\d+)_", target.wheel_platform)
+        if match is None:
+            raise RuntimeError(f"target {target.id} has invalid macOS wheel platform {target.wheel_platform!r}")
+        # Match Maturin's default so the launcher build shares Cargo artifacts.
+        env["MACOSX_DEPLOYMENT_TARGET"] = f"{match.group(1)}.{match.group(2)}"
     return env
 
 
 def build_image(target: Target, manifest: Manifest) -> str:
     require_docker()
     if not target.container_image:
-        raise RuntimeError(
-            f"target {target.id} uses cross but does not declare container_image "
-            "in targets.toml"
-        )
+        raise RuntimeError(f"target {target.id} uses container builds but does not declare container_image in targets.toml")
 
     image = f"ivaldi-cross:{target.id}"
     requested_versions = []
@@ -120,7 +117,7 @@ def prepare_stage(name: str) -> Path:
     package_destination = stage / "ivaldi"
     package_destination.mkdir()
     for item in package_source.iterdir():
-        if item.name in {"_bin", "dist", "__pycache__"}:
+        if item.name in {"_bin", "dist", "__pycache__", ".tools"}:
             continue
         if item.name.startswith("_ivaldi."):
             continue
@@ -153,12 +150,56 @@ def find_wheel(output: Path) -> Path:
     return wheels[0]
 
 
-def build_launcher_cross(target: Target, stage: Path) -> Path:
-    cross = require_cross()
-    env = cross_environment(target)
-    run(
+def cargo_registry() -> Path:
+    path = Path.home() / ".cargo" / "registry"
+    path.mkdir(parents=True, exist_ok=True)
+    return path
+
+
+def container_docker_args(
+    target: Target,
+    stage: Path,
+    image: str,
+    *,
+    output: Path | None = None,
+    uv_cache: Path | None = None,
+) -> list[str]:
+    """Build the shared Docker arguments for a target container build."""
+
+    stage_path = str(stage)
+    command = [
+        "docker",
+        "run",
+        "--rm",
+        "--platform",
+        target.docker_platform,
+        "--workdir",
+        stage_path,
+        "--volume",
+        f"{stage_path}:{stage_path}",
+        "--volume",
+        f"{cargo_registry()}:/cargo-home/registry",
+        "--env",
+        "CARGO_HOME=/cargo-home",
+    ]
+    if output is not None:
+        command.extend(["--volume", f"{output}:/out"])
+    if uv_cache is not None:
+        command.extend(["--volume", f"{uv_cache}:/opt/uv/cache"])
+    for key, value in build_environment(target).items():
+        command.extend(["--env", f"{key}={value}"])
+    command.append(image)
+    return command
+
+
+def build_launcher_container(target: Target, stage: Path, image: str) -> Path:
+    """Compile the launcher in the same container layout used for packaging."""
+
+    require_docker()
+    command = container_docker_args(target, stage, image)
+    command.extend(
         [
-            cross,
+            "cargo",
             "build",
             "--release",
             "--locked",
@@ -166,17 +207,16 @@ def build_launcher_cross(target: Target, stage: Path) -> Path:
             target.rust_target,
             "--package",
             "ivaldi-launcher",
-        ],
-        cwd=stage,
-        env=env,
+        ]
     )
+    run(command)
     launcher = stage / "target" / target.rust_target / "release" / "ivaldi-launcher"
     if not launcher.is_file():
-        raise RuntimeError(f"cross did not produce {launcher}")
+        raise RuntimeError(f"cargo did not produce {launcher}")
     return launcher
 
 
-def package_cross(spec: BuildSpec, stage: Path, image: str) -> Path:
+def package_container(spec: BuildSpec, stage: Path, image: str) -> Path:
     require_docker()
     output = BUILD_DIR / "dist" / spec.safe_name
     output.mkdir(parents=True, exist_ok=True)
@@ -184,8 +224,6 @@ def package_cross(spec: BuildSpec, stage: Path, image: str) -> Path:
         stale.unlink()
     uv_cache = BUILD_DIR / "cache" / "uv"
     uv_cache.mkdir(parents=True, exist_ok=True)
-    cargo_registry = Path.home() / ".cargo" / "registry"
-    cargo_registry.mkdir(parents=True, exist_ok=True)
     stage_path = str(stage)
 
     script = f"""
@@ -202,33 +240,15 @@ uv pip install --python /tmp/ivaldi-build/bin/python "maturin=={MATURIN_VERSION}
   --auditwheel repair
 """
 
-    run(
-        [
-            "docker",
-            "run",
-            "--rm",
-            "--platform",
-            spec.target.docker_platform,
-            "--workdir",
-            stage_path,
-            "--volume",
-            f"{stage_path}:{stage_path}",
-            "--volume",
-            f"{output}:/out",
-            "--volume",
-            f"{cargo_registry}:/cargo-home/registry",
-            "--volume",
-            f"{uv_cache}:/opt/uv/cache",
-            "--env",
-            "CARGO_HOME=/cargo-home",
-            "--env",
-            f"MATURIN_VERSION={MATURIN_VERSION}",
-            image,
-            "bash",
-            "-c",
-            script,
-        ]
+    command = container_docker_args(
+        spec.target,
+        stage,
+        image,
+        output=output,
+        uv_cache=uv_cache,
     )
+    command.extend(["bash", "-c", script])
+    run(command)
     return find_wheel(output)
 
 
@@ -244,18 +264,15 @@ def venv_maturin(venv: Path) -> Path:
     return venv / "bin" / "maturin"
 
 
-def package_native(spec: BuildSpec, keep_stage: bool = False) -> Path:
+def build_native_group(
+    specs: list[BuildSpec],
+    keep_stage: bool = False,
+) -> list[tuple[BuildSpec, Path]]:
+    target = specs[0].target
     host = host_rust_target()
-    cross_arch_windows = (
-        spec.target.os == "windows"
-        and spec.target.architecture == "x86"
-        and "windows" in host
-    )
-    if spec.target.rust_target != host and not cross_arch_windows:
-        raise RuntimeError(
-            f"target {spec.target.id} is marked native but requested {spec.target.rust_target} "
-            f"on a {host} host"
-        )
+    cross_arch_windows = target.os == "windows" and target.architecture == "x86" and "windows" in host
+    if target.rust_target != host and not cross_arch_windows:
+        raise RuntimeError(f"target {target.id} is marked native but requested {target.rust_target} on a {host} host")
 
     cargo = shutil.which("cargo")
     if cargo is None:
@@ -264,94 +281,105 @@ def package_native(spec: BuildSpec, keep_stage: bool = False) -> Path:
     if uv is None:
         raise RuntimeError("uv was not found; install uv to build native wheels")
 
-    launcher_name = "ivaldi-launcher.exe" if spec.target.os == "windows" else "ivaldi-launcher"
     if cross_arch_windows:
         rustup = shutil.which("rustup")
         if rustup is None:
             raise RuntimeError("rustup is required to add the 32-bit Windows Rust target")
-        run([rustup, "target", "add", spec.target.rust_target])
-    if spec.target.rust_target == host:
-        cargo_target = ROOT / "target" / "release" / launcher_name
-        cargo_command = [cargo, "build", "--release", "--locked", "--package", "ivaldi-launcher"]
-    else:
-        cargo_target = (
-            ROOT / "target" / spec.target.rust_target / "release" / launcher_name
-        )
-        cargo_command = [
-            cargo,
-            "build",
-            "--release",
-            "--locked",
-            "--target",
-            spec.target.rust_target,
-            "--package",
-            "ivaldi-launcher",
-        ]
-    run(cargo_command)
-    if not cargo_target.is_file():
-        raise RuntimeError(f"cargo did not produce {cargo_target}")
+        run([rustup, "target", "add", target.rust_target])
 
-    stage = prepare_stage(spec.safe_name)
-    stage_launcher(stage, cargo_target, windows=spec.target.os == "windows")
-    output = BUILD_DIR / "dist" / spec.safe_name
-    output.mkdir(parents=True, exist_ok=True)
-    for stale in output.glob("*.whl"):
-        stale.unlink()
+    stage = prepare_stage(target.id)
+    target_dir = BUILD_DIR / "native-target" / target.id
+    target_dir.mkdir(parents=True, exist_ok=True)
+    base_env = os.environ.copy()
+    base_env.update(build_environment(target))
+    if target.os == "windows" and target.architecture == "x86":
+        base_env["UV_PYTHON_ARCH"] = "x86"
 
-    venv = BUILD_DIR / "work" / f"{spec.safe_name}-venv"
-    native_env = os.environ.copy()
-    if spec.target.os == "windows" and spec.target.architecture == "x86":
-        native_env["UV_PYTHON_ARCH"] = "x86"
-    run([uv, "python", "install", spec.python_tag], env=native_env)
-    run(
-        [
-            uv,
-            "venv",
-            "--clear",
-            str(venv),
-            "--python",
-            spec.python_tag,
-            "--python-preference",
-            "only-managed",
-        ],
-        env=native_env,
-    )
-    python = venv_python(venv)
-    packages = [f"maturin=={MATURIN_VERSION}"]
-    if spec.target.os == "linux":
-        packages.append("auditwheel")
-    run([uv, "pip", "install", "--python", str(python), *packages], env=native_env)
-
-    command = [
-        str(venv_maturin(venv)),
+    launcher_name = "ivaldi-launcher.exe" if target.os == "windows" else "ivaldi-launcher"
+    cargo_command = [
+        cargo,
         "build",
         "--release",
-        "--interpreter",
-        str(python),
-        "--out",
-        str(output),
+        "--locked",
         "--target-dir",
-        str(BUILD_DIR / "native-target" / spec.safe_name),
+        str(target_dir),
+        "--package",
+        "ivaldi-launcher",
     ]
-    if spec.target.rust_target != host:
-        command.extend(["--target", spec.target.rust_target])
-    if spec.target.os == "linux":
-        command.extend(
-            [
-                "--compatibility",
-                spec.target.compatibility,
-                "--auditwheel",
-                "repair",
+    if target.rust_target != host:
+        cargo_command.extend(["--target", target.rust_target])
+    results: list[tuple[BuildSpec, Path]] = []
+    try:
+        run(cargo_command, cwd=stage, env=base_env)
+        cargo_target = target_dir
+        if target.rust_target != host:
+            cargo_target = cargo_target / target.rust_target
+        cargo_target = cargo_target / "release" / launcher_name
+        if not cargo_target.is_file():
+            raise RuntimeError(f"cargo did not produce {cargo_target}")
+        stage_launcher(stage, cargo_target, windows=target.os == "windows")
+
+        for spec in specs:
+            print(f"==> Packaging {spec.id}")
+            output = BUILD_DIR / "dist" / spec.safe_name
+            output.mkdir(parents=True, exist_ok=True)
+            for stale in output.glob("*.whl"):
+                stale.unlink()
+
+            venv = BUILD_DIR / "work" / f"{spec.safe_name}-venv"
+            spec_env = base_env.copy()
+            run([uv, "python", "install", spec.python_tag], env=spec_env)
+            run(
+                [
+                    uv,
+                    "venv",
+                    "--clear",
+                    str(venv),
+                    "--python",
+                    spec.python_tag,
+                    "--python-preference",
+                    "only-managed",
+                ],
+                env=spec_env,
+            )
+            python = venv_python(venv)
+            packages = [f"maturin=={MATURIN_VERSION}"]
+            if target.os == "linux":
+                packages.append("auditwheel")
+            run([uv, "pip", "install", "--python", str(python), *packages], env=spec_env)
+
+            command = [
+                str(venv_maturin(venv)),
+                "build",
+                "--release",
+                "--interpreter",
+                str(python),
+                "--out",
+                str(output),
+                "--target-dir",
+                str(target_dir),
             ]
-        )
-    native_env["PATH"] = f"{venv_python(venv).parent}{os.pathsep}{native_env.get('PATH', '')}"
-    run(command, cwd=stage, env=native_env)
-    if not keep_stage:
-        shutil.rmtree(stage, ignore_errors=True)
-    return find_wheel(output)
+            if target.rust_target != host:
+                command.extend(["--target", target.rust_target])
+            if target.os == "linux":
+                command.extend(
+                    [
+                        "--compatibility",
+                        target.compatibility,
+                        "--auditwheel",
+                        "repair",
+                    ]
+                )
+            spec_env["PATH"] = f"{venv_python(venv).parent}{os.pathsep}{spec_env.get('PATH', '')}"
+            run(command, cwd=stage, env=spec_env)
+            results.append((spec, find_wheel(output)))
+    finally:
+        if not keep_stage:
+            shutil.rmtree(stage, ignore_errors=True)
+    return results
 
 
-def build_cross_group(
+def build_container_group(
     specs: list[BuildSpec],
     manifest: Manifest,
     keep_stage: bool,
@@ -360,17 +388,19 @@ def build_cross_group(
     print(f"==> Preparing {target.id}")
     image = build_image(target, manifest)
     stage = prepare_stage(target.id)
-    launcher = build_launcher_cross(target, stage)
-    stage_launcher(stage, launcher)
+    try:
+        launcher = build_launcher_container(target, stage, image)
+        stage_launcher(stage, launcher)
 
-    results: list[tuple[BuildSpec, Path]] = []
-    for spec in specs:
-        print(f"==> Packaging {spec.id}")
-        wheel = package_cross(spec, stage, image)
-        results.append((spec, wheel))
-    if not keep_stage:
-        shutil.rmtree(stage, ignore_errors=True)
-    return results
+        results: list[tuple[BuildSpec, Path]] = []
+        for spec in specs:
+            print(f"==> Packaging {spec.id}")
+            wheel = package_container(spec, stage, image)
+            results.append((spec, wheel))
+        return results
+    finally:
+        if not keep_stage:
+            shutil.rmtree(stage, ignore_errors=True)
 
 
 def clean() -> None:
@@ -415,7 +445,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--clean", action="store_true", help="remove local build outputs")
     parser.add_argument("--verify", action="store_true", help="check the wheel after building")
     parser.add_argument("--smoke", action="store_true", help="with --verify, run in target Docker")
-    parser.add_argument("--keep-stage", action="store_true", help="keep cross packaging sources")
+    parser.add_argument("--keep-stage", action="store_true", help="keep packaging source trees")
     return parser.parse_args()
 
 
@@ -449,10 +479,15 @@ def main() -> int:
         return 2
 
     if args.check:
-        require_docker()
-        require_cross()
         host = host_rust_target()
-        print(f"Docker and cross are available; host target is {host}")
+        if any(spec.target.build == "cross" for spec in specs):
+            require_docker()
+        if any(spec.target.build == "native" for spec in specs):
+            if shutil.which("cargo") is None:
+                raise RuntimeError("cargo was not found")
+            if shutil.which("uv") is None:
+                raise RuntimeError("uv was not found; install uv to build native wheels")
+        print(f"Build prerequisites are available; host target is {host}")
         return 0
 
     failures: list[str] = []
@@ -462,35 +497,25 @@ def main() -> int:
 
     for group in groups.values():
         target = group[0].target
-        if target.build == "cross":
-            try:
-                results = build_cross_group(group, manifest, args.keep_stage)
-            except (OSError, RuntimeError, subprocess.SubprocessError) as error:
-                for spec in group:
-                    failures.append(f"{spec.id}: {error}")
-                    print(f"ERROR {spec.id}: {error}", file=sys.stderr)
-                continue
-            for spec, wheel in results:
-                print(f"==> Built {wheel}")
-                if args.verify:
-                    try:
-                        verify(wheel, spec, args.smoke)
-                        print(f"==> Verified {wheel}")
-                    except (OSError, RuntimeError, subprocess.SubprocessError) as error:
-                        failures.append(f"{spec.id}: {error}")
-                        print(f"ERROR {spec.id}: {error}", file=sys.stderr)
-            continue
-
-        for spec in group:
-            try:
-                wheel = package_native(spec, args.keep_stage)
-                print(f"==> Built {wheel}")
-                if args.verify:
-                    verify(wheel, spec, args.smoke)
-                    print(f"==> Verified {wheel}")
-            except (OSError, RuntimeError, subprocess.SubprocessError) as error:
+        try:
+            if target.build == "cross":
+                results = build_container_group(group, manifest, args.keep_stage)
+            else:
+                results = build_native_group(group, args.keep_stage)
+        except (OSError, RuntimeError, subprocess.SubprocessError) as error:
+            for spec in group:
                 failures.append(f"{spec.id}: {error}")
                 print(f"ERROR {spec.id}: {error}", file=sys.stderr)
+            continue
+        for spec, wheel in results:
+            print(f"==> Built {wheel}")
+            if args.verify:
+                try:
+                    verify(wheel, spec, args.smoke)
+                    print(f"==> Verified {wheel}")
+                except (OSError, RuntimeError, subprocess.SubprocessError) as error:
+                    failures.append(f"{spec.id}: {error}")
+                    print(f"ERROR {spec.id}: {error}", file=sys.stderr)
 
     if failures:
         print("\nFailed builds:", file=sys.stderr)

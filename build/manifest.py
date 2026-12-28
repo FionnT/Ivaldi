@@ -86,11 +86,12 @@ class Target:
 
     @cached_property
     def compatibility(self) -> str:
-        if self.environment == "glibc":
-            return self.wheel_platform.rsplit("_", 1)[0]
-        if self.environment == "musl":
-            return self.wheel_platform.rsplit("_", 1)[0]
-        raise ValueError(f"target {self.id} does not use a Linux compatibility policy")
+        if self.environment not in {"glibc", "musl"}:
+            raise ValueError(f"target {self.id} does not use a Linux compatibility policy")
+        suffix = f"_{self.architecture}"
+        if not self.wheel_platform.endswith(suffix):
+            raise ValueError(f"target {self.id} wheel platform {self.wheel_platform!r} does not end with {suffix!r}")
+        return self.wheel_platform.removesuffix(suffix)
 
 
 @dataclass(frozen=True)

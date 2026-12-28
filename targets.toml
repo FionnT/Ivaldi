@@ -38,8 +38,8 @@ versions = ["3.14", "3.15"]
 abi3 = false
 gil_disabled = true
 
-# Mainstream platforms. Linux targets without a native runner use cross for
-# compilation and a target userspace under QEMU for installation tests.
+# Mainstream platforms. Linux targets without a native runner build inside an
+# emulated target userspace container and run installation tests there.
 [[targets]]
 id = "linux-glibc-x86_64"
 status = "required"
@@ -212,7 +212,7 @@ notes = "Built on a Windows x64 host with the i686 MSVC target and 32-bit Python
 
 # Platform classes where a Rust target exists but Ivaldi's core operation cannot
 # be provided. CPU architectures are not listed here merely because runners or
-# cross toolchains are unavailable.
+# container toolchains are unavailable.
 [[excluded]]
 id = "wasi"
 rust_targets = ["wasm32-wasip1", "wasm32-wasip2"]
