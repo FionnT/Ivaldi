@@ -2,79 +2,17 @@ name: Publish to Test PyPI
 on:
   release:
     # `published` also fires for pre-releases published from drafts; the
-    # prepare-matrix job below skips stable releases.
+    # build-wheels job below is skipped for stable releases.
     types: [published]
 permissions:
   contents: read
 jobs:
-  prepare-matrix:
-    name: Prepare test target matrix
-    if: ${{ github.event.release.prerelease == true }}
-    runs-on: ubuntu-latest
-    outputs:
-      matrix: ${{ steps.matrix.outputs.matrix }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ github.event.release.tag_name }}
-      - name: Compute required targets
-        id: matrix
-        shell: bash
-        run: echo "matrix=$(python3 build/release_matrix.py)" >> "$GITHUB_OUTPUT"
-
   build-wheels:
-    name: Build ${{ matrix.target }}
-    needs: prepare-matrix
-    strategy:
-      fail-fast: false
-      matrix: ${{ fromJSON(needs.prepare-matrix.outputs.matrix) }}
-    runs-on: ${{ matrix.runner }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ github.event.release.tag_name }}
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          python-version: "3.12"
-      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
-        if: matrix.build == 'native'
-        with:
-          toolchain: stable
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            build/cache/uv
-          key: ${{ runner.os }}-${{ matrix.target }}-wheels-${{ hashFiles('Cargo.lock') }}
-          restore-keys: |
-            ${{ runner.os }}-${{ matrix.target }}-wheels-
-      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
-        if: matrix.qemu
-      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
-        if: matrix.build == 'native'
-        with:
-          version: "0.14.0"
-      - name: Set version from release tag
-        shell: bash
-        env:
-          RELEASE_TAG: ${{ github.event.release.tag_name }}
-        run: python scripts/set_version.py "${RELEASE_TAG}.dev${{ github.run_number }}"
-      - name: Build and verify target wheels
-        shell: bash
-        env:
-          TARGET: ${{ matrix.target }}
-          SMOKE: ${{ matrix.smoke }}
-        run: |
-          args=(--target "$TARGET" --verify)
-          if [ "$SMOKE" = "true" ]; then
-            args+=(--smoke)
-          fi
-          python build/build.py "${args[@]}"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: wheels-${{ matrix.target }}
-          path: build/dist/**/*.whl
+    if: ${{ github.event.release.prerelease == true }}
+    uses: ./.github/workflows/build_wheels.yaml
+    with:
+      release_tag: ${{ github.event.release.tag_name }}
+      version_suffix: .dev${{ github.run_number }}
 
   publish-to-testpypi:
     name: Publish to TestPyPI

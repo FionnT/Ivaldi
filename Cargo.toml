@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/ivaldi-core", "crates/ivaldi-launcher", "crates/ivaldi-python"]
+members = ["crates/ivaldi-core", "crates/ivaldi-launcher"]
 
 [workspace.package]
 version = "0.9.1"

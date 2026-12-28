@@ -1488,6 +1488,9 @@ mod command_tests {
     #[test]
     fn public_commands_install_run_and_uninstall_with_environment_home(
     ) -> Result<(), Box<dyn std::error::Error>> {
+        let _guard = crate::run::ENV_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
         use sha2::{Digest, Sha256};
         use std::io::{Read, Write};
         use std::net::TcpListener;

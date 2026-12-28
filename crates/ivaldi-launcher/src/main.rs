@@ -1,9 +1,9 @@
 use anyhow::{Context, Result};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use ivaldi_core::paths::Settings;
-use ivaldi_core::{config, install, paths, payload, run};
+use ivaldi_core::{cli, config, install, paths, payload, run};
 
 /// Reports whether the process is running with elevated privileges.
 ///
@@ -97,6 +97,40 @@ fn run_application(executable: &Path, arguments: &[String]) -> Result<i32> {
     run::run(&settings, arguments, executable)
 }
 
+/// Resolves the installed package directory for command-line invocations.
+///
+/// The Python shim passes `IVALDI_PACKAGE_LOCATION`; direct invocations from `_bin/` derive the
+/// package root from the executable path.
+fn cli_location(executable: &Path) -> PathBuf {
+    if let Some(configured) = std::env::var_os("IVALDI_PACKAGE_LOCATION") {
+        return PathBuf::from(configured);
+    }
+    if let Some(parent) = executable.parent() {
+        if parent.file_name().and_then(|name| name.to_str()) == Some("_bin") {
+            if let Some(package) = parent.parent() {
+                return package.to_path_buf();
+            }
+        }
+    }
+    std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
+}
+
+/// Runs the native command-line interface for the current executable.
+fn command_line() -> Result<i32> {
+    let executable = std::env::current_exe().context("could not determine executable path")?;
+    let location = cli_location(&executable);
+    let arguments: Vec<String> = std::env::args().skip(1).collect();
+    cli::run(&location, &arguments)
+}
+
+/// Writes a CLI error to the configured error file so the Python shim can raise a matching
+/// exception while preserving inherited stdio for the child process.
+fn record_cli_error(error: &anyhow::Error) {
+    if let Some(path) = std::env::var_os("IVALDI_CLI_ERROR_FILE") {
+        let _ = std::fs::write(path, format!("{error:#}"));
+    }
+}
+
 /// Converts a run result into an [`ExitCode`], clamping success codes to `0..=255`.
 ///
 /// On error, prints `Error: {error:#}` to stderr and returns exit code 1.
@@ -104,15 +138,26 @@ fn exit_code(result: Result<i32>) -> ExitCode {
     match result {
         Ok(code) => ExitCode::from(code.clamp(0, 255) as u8),
         Err(error) => {
+            record_cli_error(&error);
             eprintln!("Error: {error:#}");
             ExitCode::from(1)
         }
     }
 }
 
-/// Launcher entry point: runs the application and maps its result to a process exit code.
+/// Entry point: runs the bundled application when a payload is present, otherwise the CLI.
 fn main() -> ExitCode {
-    exit_code(application())
+    let executable = match std::env::current_exe() {
+        Ok(path) => path,
+        Err(error) => {
+            return exit_code(Err(error).context("could not determine executable path"));
+        }
+    };
+    if payload::read_payload_info(&executable).is_ok() {
+        exit_code(application())
+    } else {
+        exit_code(command_line())
+    }
 }
 
 #[cfg(test)]

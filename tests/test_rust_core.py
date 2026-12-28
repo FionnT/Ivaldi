@@ -27,7 +27,7 @@ def write_config(path, mode="executor"):
     )
 
 
-def test_pyo3_load_config_and_platform_paths(temp_path):
+def test_native_api_load_config_and_platform_paths(temp_path):
     config = temp_path / "ivaldi.toml"
     write_config(config)
 
@@ -45,7 +45,7 @@ def test_pyo3_load_config_and_platform_paths(temp_path):
     assert paths["venv"].endswith("venv")
 
 
-def test_pyo3_resolves_project_version(temp_path):
+def test_native_api_resolves_project_version(temp_path):
     project = temp_path / "project"
     dist = temp_path / "dist"
     project.mkdir()
@@ -55,13 +55,13 @@ def test_pyo3_resolves_project_version(temp_path):
     assert _ivaldi.project_version(str(temp_path / "missing"), str(dist), "0.0.1") == ("0.0.1", True)
 
 
-def test_pyo3_validates_location():
+def test_native_api_validates_location():
     assert _ivaldi.validate_location("com.example.app") is None
     with pytest.raises(ValueError, match="relative application subdirectory"):
         _ivaldi.validate_location("../escape")
 
 
-def test_pyo3_settings_and_toml_helpers(temp_path):
+def test_native_api_settings_and_toml_helpers(temp_path):
     config = temp_path / "ivaldi.toml"
     write_config(config, mode="proxy")
     parsed = _ivaldi.parse_settings_json_rs(str(config), platform.system().lower())
@@ -76,7 +76,7 @@ def test_pyo3_settings_and_toml_helpers(temp_path):
     assert 'entrypoint = "pkg:main"' in destination.read_text(encoding="utf-8")
 
 
-def test_pyo3_collect_files(temp_path):
+def test_native_api_collect_files(temp_path):
     project = temp_path / "project"
     (project / "pkg").mkdir(parents=True)
     (project / "pkg/__init__.py").touch()
@@ -86,7 +86,7 @@ def test_pyo3_collect_files(temp_path):
     assert "pkg/cache.py" not in files
 
 
-def test_pyo3_assemble_launcher_writes_payload(temp_path):
+def test_native_api_assemble_launcher_writes_payload(temp_path):
     host = temp_path / "host"
     host.write_bytes(b"HOST")
     dist = temp_path / "dist"
