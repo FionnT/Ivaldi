@@ -130,7 +130,7 @@ id = "linux-glibc-armv7l"
 rust_target = "armv7-unknown-linux-gnueabihf"
 reason = "Legacy platform"
 
-[[targets]]
+[[excluded]]
 id = "windows-x86"
 rust_target = "i686-pc-windows-msvc"
 reason = "Legacy platform"

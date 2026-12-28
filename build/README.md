@@ -41,10 +41,11 @@ currently satisfy Ivaldi's runtime or PyPI requirements are documented under
 
 ## Commands
 
-List every required build:
+List every required build (or a release job group with `--group`):
 
 ```sh
 .venv/bin/python build/build.py --list
+.venv/bin/python build/build.py --group linux --list
 ```
 
 Check prerequisites:
@@ -111,12 +112,14 @@ in proxy mode or loads its `libpython` in executor mode.
 Targets that cannot provide Ivaldi's runtime or publishable wheel tags are
 recorded under `[[excluded]]` in `targets.toml` with their concrete blockers.
 
-The release workflow runs `build/build.py` once per platform group. The Linux
-job builds all Linux targets in their target containers (using QEMU for
-non-x86_64 targets). The macOS job cross-compiles both architectures on the
-arm64 runner and smoke-tests the x86_64 wheel through Rosetta 2. The Windows
-x64 job also cross-compiles the 32-bit x86 target, while Windows ARM64 runs
-natively on the ARM runner.
+The release workflow runs `build/build.py --group <group>` once per platform
+group, so the targets built by each job are selected from `targets.toml`
+rather than hardcoded in the workflow. The Linux job builds all Linux targets
+in their target containers (using QEMU for non-x86_64 targets). The macOS job
+cross-compiles both architectures on the arm64 runner and smoke-tests the
+x86_64 wheel through Rosetta 2. The Windows x64 job handles x64/x86 targets
+(including cross-compiling x86 if listed), while Windows ARM64 runs natively
+on the ARM runner.
 
 ## Reusing build work
 

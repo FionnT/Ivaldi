@@ -17,7 +17,7 @@ def test_linux_compatibility_strips_full_architecture_suffix():
 
     assert manifest.target("linux-glibc-x86_64").compatibility == "manylinux_2_28"
     assert manifest.target("linux-glibc-aarch64").compatibility == "manylinux_2_28"
-    assert manifest.target("linux-glibc-armv7l").compatibility == "manylinux_2_31"
+    assert manifest.target("linux-glibc-riscv64").compatibility == "manylinux_2_39"
     assert manifest.target("linux-musl-x86_64").compatibility == "musllinux_1_2"
     assert manifest.target("linux-musl-aarch64").compatibility == "musllinux_1_2"
 
@@ -73,6 +73,23 @@ def test_manifest_generates_generic_platform_wheel_tags():
     target = manifest.target("linux-glibc-aarch64")
     assert BuildSpec(target=target).expected_platform_tag == "py3-none-manylinux_2_28_aarch64"
     assert not hasattr(target, "python_lanes")
+
+
+def test_release_groups_are_derived_from_targets_manifest():
+    manifest = Manifest.load(ROOT / "targets.toml")
+
+    assert [spec.id for spec in manifest.specs_for_group("linux")] == [target.id for target in manifest.targets.values() if target.os == "linux"]
+    assert [spec.id for spec in manifest.specs_for_group("macos")] == [target.id for target in manifest.targets.values() if target.os == "macos"]
+    assert [spec.id for spec in manifest.specs_for_group("windows-x64")] == [
+        target.id for target in manifest.targets.values() if target.os == "windows" and target.architecture in {"x86_64", "x86"}
+    ]
+    assert [spec.id for spec in manifest.specs_for_group("windows-arm64")] == [
+        target.id for target in manifest.targets.values() if target.os == "windows" and target.architecture == "aarch64"
+    ]
+    assert "windows-x86" not in manifest.targets
+    assert "linux-glibc-armv7l" not in manifest.targets
+    assert "linux-glibc-ppc64le" not in manifest.targets
+    assert "linux-glibc-s390x" not in manifest.targets
 
 
 def test_wheel_builder_creates_cpython_independent_wheel(temp_path):
