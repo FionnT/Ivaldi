@@ -11,6 +11,12 @@ jobs:
     with:
       release_tag: ${{ github.event.release.tag_name }}
 
+  smoke-wheels:
+    needs: build-wheels
+    uses: ./.github/workflows/smoke_wheels.yaml
+    with:
+      release_tag: ${{ github.event.release.tag_name }}
+
   upload-release-assets:
     name: Upload wheels to GitHub release
     needs: build-wheels
