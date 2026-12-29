@@ -137,16 +137,17 @@ in proxy mode or loads its `libpython` in executor mode.
 Targets that cannot provide Ivaldi's runtime or publishable wheel tags are
 recorded under `[[excluded]]` in `targets.toml` with their concrete blockers.
 
-The release workflow runs `build/build.py --verify --smoke` once on
-`ubuntu-latest` inside the cached toolchain image. Every target is selected
-from `targets.toml` rather than hardcoded in the workflow. Linux targets are
-cross-compiled with `cargo-zigbuild` and packaged/smoke-tested in their target
-images (under QEMU for non-x86_64 targets). macOS targets are cross-compiled
-with `cargo-zigbuild` using the SDK from the toolchain image, and Windows
-targets are cross-compiled with `cargo-xwin`. The Linux build job still
-verifies macOS and Windows wheel structure, then separate macOS and Windows
-smoke jobs download those artifacts and run `build/verify.py --wheel-dir
---smoke` natively. Those smoke jobs do not build any wheels.
+The release workflow runs `build/build.py --verify` once on `ubuntu-latest`
+inside the cached toolchain image. Every target is selected from
+`targets.toml` rather than hardcoded in the workflow. Linux targets are
+cross-compiled with `cargo-zigbuild` and packaged in their target images
+(under QEMU for non-x86_64 targets). macOS targets are cross-compiled with
+`cargo-zigbuild` using the SDK from the toolchain image, and Windows targets
+are cross-compiled with `cargo-xwin`. The build job verifies wheel structure
+for every target, then separate smoke jobs download those artifacts and run
+`build/verify.py --smoke`: Linux targets run in parallel in their target images
+(under QEMU for non-x86_64 targets), while macOS and Windows wheels run
+natively on matching runners. Those smoke jobs do not build any wheels.
 
 ## Reusing build work
 

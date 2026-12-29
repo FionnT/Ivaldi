@@ -12,6 +12,51 @@ permissions:
   contents: read
 
 jobs:
+  linux-smoke-targets:
+    name: Resolve Linux smoke targets
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.targets.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.release_tag }}
+      - id: targets
+        name: List Linux targets from targets.toml
+        shell: bash
+        run: |
+          python3 - <<'PY' >> "$GITHUB_OUTPUT"
+          import json
+          import tomllib
+          from pathlib import Path
+
+          manifest = tomllib.loads(Path("targets.toml").read_text(encoding="utf-8"))
+          targets = [target["id"] for target in manifest["targets"] if target["os"] == "linux"]
+          print("matrix=" + json.dumps({"target": targets}))
+          PY
+
+  smoke-linux:
+    name: Smoke test Linux ${{ matrix.target }} wheels
+    needs: linux-smoke-targets
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    continue-on-error: true
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJson(needs.linux-smoke-targets.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.release_tag }}
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: wheels-linux
+          path: smoke-wheels
+      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+      - name: Smoke test Linux ${{ matrix.target }} wheels
+        shell: bash
+        run: python3 build/verify.py --wheel smoke-wheels/${{ matrix.target }}/*.whl --target-id ${{ matrix.target }} --smoke
+
   smoke-macos-x86_64:
     name: Smoke test macOS x86_64 wheels
     runs-on: macos-26-intel
